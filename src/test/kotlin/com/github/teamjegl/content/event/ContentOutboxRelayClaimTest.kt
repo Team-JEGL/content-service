@@ -1,6 +1,7 @@
 package com.github.teamjegl.content.event
 
 import com.github.teamjegl.content.TestDatabase
+import com.github.teamjegl.content.shared.domain.newId
 import com.github.teamjegl.content.shared.event.ContentEvents
 import com.github.teamjegl.content.shared.event.ContentOutboxRelay
 import com.github.teamjegl.content.shared.event.JdbcContentOutbox
@@ -96,8 +97,8 @@ class ContentOutboxRelayClaimTest {
 
     @Test
     fun `claims only the head of each key so the same key is published in order`() {
-        val keyA = UUID.randomUUID()
-        val keyB = UUID.randomUUID()
+        val keyA = newId()
+        val keyB = newId()
         val a1 = append(keyA)
         val a2 = append(keyA)
         val b1 = append(keyB)
@@ -126,7 +127,7 @@ class ContentOutboxRelayClaimTest {
 
     @Test
     fun `waits for Kafka without a transaction or row locks while other workers skip claimed heads`() {
-        val keyA = UUID.randomUUID()
+        val keyA = newId()
         val a1 = append(keyA)
         val a2 = append(keyA)
         val b1 = append()
@@ -178,8 +179,8 @@ class ContentOutboxRelayClaimTest {
 
     @Test
     fun `a failing key backs off and blocks only its own successors`(output: CapturedOutput) {
-        val keyA = UUID.randomUUID()
-        val keyB = UUID.randomUUID()
+        val keyA = newId()
+        val keyB = newId()
         val a1 = append(keyA)
         val a2 = append(keyA)
         val b1 = append(keyB)
@@ -254,7 +255,7 @@ class ContentOutboxRelayClaimTest {
 
     @Test
     fun `reclaims an expired lease and ignores the old owner's late acknowledgement`() {
-        val keyA = UUID.randomUUID()
+        val keyA = newId()
         val head = append(keyA)
         val successor = append(keyA)
         val payloads = mutableListOf<String>()
@@ -329,13 +330,13 @@ class ContentOutboxRelayClaimTest {
 
     @Test
     fun `late committed rows are still published and only same-key appends wait for each other`() {
-        val keyA = UUID.randomUUID()
-        val keyB = UUID.randomUUID()
+        val keyA = newId()
+        val keyB = newId()
         val appended = CountDownLatch(1)
         val release = CountDownLatch(1)
         val executor = Executors.newFixedThreadPool(2)
         try {
-            val a1 = UUID.randomUUID()
+            val a1 = newId()
             val slow =
                 executor.submit {
                     transactions.executeWithoutResult {
@@ -345,7 +346,7 @@ class ContentOutboxRelayClaimTest {
                     }
                 }
             assertThat(appended.await(10, TimeUnit.SECONDS)).isTrue()
-            val a2 = UUID.randomUUID()
+            val a2 = newId()
             val sameKey = executor.submit { transactions.executeWithoutResult { outbox.append(event(keyA, a2)) } }
             val b1 = append(keyB)
 
@@ -374,8 +375,8 @@ class ContentOutboxRelayClaimTest {
         }
     }
 
-    private fun append(key: UUID = UUID.randomUUID()): UUID {
-        val id = UUID.randomUUID()
+    private fun append(key: UUID = newId()): UUID {
+        val id = newId()
         transactions.executeWithoutResult { outbox.append(event(key, id)) }
         return id
     }

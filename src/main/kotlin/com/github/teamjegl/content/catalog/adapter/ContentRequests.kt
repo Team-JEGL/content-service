@@ -89,8 +89,10 @@ internal object ContentRequests {
     }
 
     /** A path id that cannot match the Uuid7 pattern names no content, so it is treated as not found. */
-    fun pathId(raw: String): UUID =
-        if (isUuid7(raw)) UUID.fromString(raw) else throw ResourceNotFound(ContentService.NOT_FOUND)
+    fun pathId(raw: String): UUID {
+        if (!isUuid7(raw)) throw ResourceNotFound(ContentService.NOT_FOUND)
+        return UUID.fromString(raw)
+    }
 
     /** SHA-256 of the body with object members sorted, so member order does not make a different request. */
     fun hash(body: JsonNode): String {
@@ -129,6 +131,13 @@ internal object ContentRequests {
     }
 
     private fun quote(name: String) = "\"" + name.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
+
+    private fun parseDate(value: String): LocalDate? =
+        try {
+            LocalDate.parse(value)
+        } catch (_: DateTimeParseException) {
+            null
+        }
 
     private const val IDEMPOTENCY_POINTER = "#/header/Idempotency-Key"
     private val PLACEHOLDER_KEY = CategoryKey("invalid")
@@ -204,20 +213,20 @@ internal object ContentRequests {
                 when {
                     !node.isString -> fail("/releaseDate", "TYPE")
                     !date.matches(node.stringValue()) -> fail("/releaseDate", "FORMAT")
-                    else -> parseDate(node.stringValue())
+                    else -> parseDate(node.stringValue()) ?: fail("/releaseDate", "FORMAT")
                 }
             }
 
-        private fun parseDate(value: String): LocalDate? =
-            try {
-                LocalDate.parse(value)
-            } catch (_: DateTimeParseException) {
-                fail("/releaseDate", "FORMAT")
-            }
-
         fun attributes(body: JsonNode): Map<String, Any>? {
-            val node = body.get("attributes") ?: return null
-            if (!node.isObject) return fail("/attributes", "TYPE")
+            val node = body.get("attributes")
+            return when {
+                node == null -> null
+                !node.isObject -> fail("/attributes", "TYPE")
+                else -> attributeValues(node)
+            }
+        }
+
+        private fun attributeValues(node: JsonNode): Map<String, Any>? {
             val values = linkedMapOf<String, Any>()
             node.properties().forEach { (name, value) ->
                 when {
@@ -235,9 +244,12 @@ internal object ContentRequests {
         }
 
         fun visibility(body: JsonNode): Visibility? {
-            val node = body.get("visibility") ?: return null
-            if (!node.isString) return fail("/visibility", "TYPE")
-            return Visibility.entries.firstOrNull { it.name == node.stringValue() } ?: fail("/visibility", "ENUM")
+            val node = body.get("visibility")
+            return when {
+                node == null -> null
+                !node.isString -> fail("/visibility", "TYPE")
+                else -> Visibility.entries.firstOrNull { it.name == node.stringValue() } ?: fail("/visibility", "ENUM")
+            }
         }
 
         /** Tags (Tag unit) and external ids (External ID unit) are not stored yet; an empty array is accepted. */
@@ -256,9 +268,12 @@ internal object ContentRequests {
             name: String,
             read: (JsonNode) -> T?,
         ): Assign<T?>? {
-            val node = body.get(name) ?: return null
-            if (node.isNull) return Assign(null)
-            return read(node)?.let(::Assign)
+            val node = body.get(name)
+            return when {
+                node == null -> null
+                node.isNull -> Assign(null)
+                else -> read(node)?.let(::Assign)
+            }
         }
 
         private fun checked(
@@ -270,8 +285,8 @@ internal object ContentRequests {
             val violation = ContentText.violation(value, min, max) ?: return value
             return fail(pointer, violation)
         }
-
-        /** RFC 6901 escaping of one reference token. */
-        private fun escape(token: String) = token.replace("~", "~0").replace("/", "~1")
     }
+
+    /** RFC 6901 escaping of one reference token. */
+    private fun escape(token: String) = token.replace("~", "~0").replace("/", "~1")
 }

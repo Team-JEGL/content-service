@@ -103,7 +103,7 @@ class ContentTest {
         assertThat(ContentText.violation("", 1, 200)).isEqualTo("LENGTH")
         assertThat(ContentText.violation("a\u0000b", 1, 200)).isEqualTo("CHARACTER")
         assertThat(ContentText.violation("a\uD800b", 1, 200)).isEqualTo("CHARACTER")
-        assertThrows<IllegalArgumentException> { draft().copy(title = "").let { Content.register(newId(), it, owner, created) } }
+        assertThrows<IllegalArgumentException> { Content.register(newId(), draft().copy(title = ""), owner, created) }
     }
 
     @Test
@@ -118,7 +118,9 @@ class ContentTest {
         assertThrows<IllegalArgumentException> { ContentAttributes(many) }
         val merged = ContentAttributes(mapOf("a" to true)).merge(mapOf("b" to "x"))
         assertThat(merged.values.keys).containsExactly("a", "b")
-        assertThat(ContentAttributes(mapOf("n" to BigDecimal("1.50")))).isEqualTo(ContentAttributes(mapOf("n" to BigDecimal("1.5"))))
+        val decimal = ContentAttributes(mapOf("n" to BigDecimal("1.50"), "m" to BigDecimal("1.2E+2")))
+        assertThat(decimal).isEqualTo(ContentAttributes(mapOf("n" to BigDecimal("1.5"), "m" to BigDecimal(120))))
+        assertThat(decimal.values["m"].toString()).isEqualTo("120")
     }
 
     private fun draft() =

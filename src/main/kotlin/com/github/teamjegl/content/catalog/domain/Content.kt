@@ -145,8 +145,9 @@ data class ContentChange(
     val visibility: Visibility? = null,
 ) {
     val isEmpty: Boolean
-        get() = listOf(categoryKey, title, originalTitle, description, parentId, releaseDate, attributes, visibility)
-            .all { it == null }
+        get() =
+            listOf(categoryKey, title, originalTitle, description, parentId, releaseDate, attributes, visibility)
+                .all { it == null }
 }
 
 data class ContentUpdate(

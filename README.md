@@ -12,7 +12,7 @@ Java 25와 Docker가 있는 환경에서 `./gradlew build`를 실행합니다. `
 
 | 경로 | 내용 |
 | --- | --- |
-| `contracts/openapi/content-service.openapi.yaml` | 0.1.0-draft 전체. 이 저장소는 그중 카테고리 API만 구현했습니다 |
+| `contracts/openapi/content-service.openapi.yaml` | 0.1.0-draft 전체. 이 저장소는 그중 카테고리 API와 콘텐츠 등록·조회·수정을 구현했습니다 |
 | `contracts/events/` | `content.catalog.events` 4종 스키마·예시, 봉투 1.1.0, PrincipalRef 1.0.0 |
 
 ## Category (E1-04 첫 단위)
@@ -34,24 +34,41 @@ Java 25와 Docker가 있는 환경에서 `./gradlew build`를 실행합니다. `
   - 비활성화와 새 연결은 같은 계층 lock으로 직렬화합니다. 새 연결이 먼저 커밋되면 기존 연결로 남고, 나중이면 `INACTIVE`로 거부됩니다.
 - PATCH는 RFC 7396 병합입니다. `names`는 언어별로 추가·교체하며 삭제할 수 없습니다(계약 스키마가 null 이름을 허용하지 않음). `parentKey: null`은 최상위로 옮깁니다. key는 바꿀 수 없습니다.
 - 이름 길이는 JSON Schema `maxLength`와 같이 Unicode 코드 포인트로 셉니다(1~100). PostgreSQL JSONB에 저장할 수 없는 U+0000과 짝 없는 서로게이트는 400(`CHARACTER`)으로 거부합니다.
-- 계층 변경은 트랜잭션 advisory lock으로 직렬화하여 동시 이동으로 순환이 생기지 않게 합니다. 순환 검사는 깊이 제한 없이 모든 조상을 확인합니다(재귀 CTE `CYCLE`로 방문 집합 관리). 이 lock 규약은 애플리케이션 경로에만 적용되므로 DB에 직접 쓰는 작업은 같은 lock을 잡아야 합니다.
+- 계층 변경은 트랜잭션 advisory lock으로 직렬화하여 동시 이동으로 순환이 생기지 않게 합니다. 순환 검사는 새 상위에서 조상 방향으로 올라가며, 옮기려는 카테고리에 닿으면 바로 멈춥니다(재귀 CTE, `CYCLE`로 방문 집합 관리). 이 lock 규약은 애플리케이션 경로에만 적용되므로 DB에 직접 쓰는 작업은 같은 lock을 잡아야 합니다.
+- **계층 깊이 상한은 두지 않습니다.** 카테고리는 MFA 관리자만 바꾸는 소량의 데이터이고, 순환 검사는 조상 하나당 기본 키 조회 한 번입니다. 깊이 10,000 체인의 전체 조회를 `CategoryPersistenceTest`가 측정합니다. 계약에도 깊이 제한이나 그에 해당하는 오류 코드가 없습니다.
 - 관리 scope의 역할 매핑은 D-B16(미확정)입니다. 지금은 scope, 사용자 토큰, MFA만 검사합니다.
 - 사용자 클레임은 원본 JWT에서 형태를 검증합니다. `roles`·`amr`는 비어 있지 않은 문자열 배열, `sid`는 비어 있지 않은 문자열, `auth_time`은 양의 정수여야 하며, 다르면 토큰을 401(`invalid_token`)로 거부합니다. MFA는 `amr` 배열에 `mfa`가 있을 때만 인정합니다.
 - 토큰 폐기 유예: 계정 비활성화·탈퇴 뒤에도 이미 발급된 액세스 토큰은 만료 시각(발급 후 최대 15분)까지 유효합니다. 공통 인증 계약(AUTH_INTERFACE)과 같은 동작이며, 이 서비스는 폐기 목록을 조회하지 않습니다.
 
+## Catalog (E1-04 두 번째 단위)
+
+| API | 호출 권한 |
+| --- | --- |
+| `POST /api/v1/contents` (`Idempotency-Key` 필수) | 사용자 토큰과 `content.catalog:write` |
+| `GET /api/v1/contents/{contentId}` | 사용자 토큰과 `content.catalog:read` |
+| `PATCH /api/v1/contents/{contentId}` (`application/merge-patch+json`, `If-Match` 선택) | 사용자 토큰과 `content.catalog:write` |
+
+- 등록 직후 `reviewStatus`는 `PENDING`입니다(D-V41-18: 사용자 등록 → 관리자 검수 → 공개). 검수 API와 대기열은 E1-05에서 구현합니다. `visibility` 기본값은 `PUBLIC`입니다.
+- 조회 범위: 등록자 본인과 검수 권한자(`content.review:manage` scope와 MFA)는 모두 볼 수 있습니다. 다른 사용자는 `APPROVED`이면서 `PUBLIC`인 콘텐츠만 볼 수 있습니다. 볼 수 없거나 없는 콘텐츠, 그리고 형식에 맞지 않는 경로 ID는 모두 404 `CONTENT_NOT_FOUND`입니다.
+- 수정은 등록자만 할 수 있습니다(Q-09 미확정 부분의 잠정 구현). 볼 수 있지만 남의 콘텐츠이면 403 `AUTH_FORBIDDEN`입니다. 수정해도 검수 상태는 바뀌지 않습니다. `reviewStatus`는 본문에 넣을 수 없습니다(400 `UNKNOWN_PROPERTY`).
+- 실제로 바뀐 필드가 있을 때만 `version`을 1 올리고 `item-updated.v1`을 발행합니다. ETag는 `"<version>"`입니다. `If-Match`가 다르면 412 `PRECONDITION_FAILED`, `*`이면 통과합니다.
+- 카테고리는 `category_key` 외래 키로 연결합니다. 등록하거나 카테고리를 바꿀 때 없는 카테고리는 400 `NOT_FOUND`, 비활성 카테고리는 400 `INACTIVE`(`/categoryKey`)입니다. 카테고리 행을 `FOR SHARE`로 읽으므로 같은 시점의 비활성화와 직렬화됩니다. 이미 등록된 콘텐츠는 카테고리가 비활성이 되어도 그대로 남습니다.
+- 상위 콘텐츠(`parentId`)가 없거나 호출자가 볼 수 없으면 400 `NOT_FOUND`(`/parentId`)입니다. 상위를 바꿀 때는 advisory lock으로 직렬화하고, 새 상위에서 조상 방향으로 올라가며 순환을 검사합니다. 순환이 생기면 409 `CONTENT_PARENT_CYCLE`입니다.
+- `Idempotency-Key`는 UUID v7이며 호출자별로 따로 관리합니다. 같은 키와 같은 본문(멤버 순서 무관)으로 다시 요청하면 처음 등록된 콘텐츠를 201로 돌려주고, 본문이 다르면 422 `IDEMPOTENCY_KEY_MISMATCH`입니다. 동시에 들어온 재시도는 첫 요청의 트랜잭션이 끝날 때까지 기다립니다.
+- 태그와 외부 식별자는 각각 Tag 단위와 External ID 단위에서 구현합니다. 지금은 빈 배열만 받고, 응답에서도 항상 빈 배열입니다. 값이 있으면 400 `UNSUPPORTED`입니다.
+- `attributes`는 RFC 7396에 따라 키별로 추가하거나 교체합니다. 계약 스키마가 null 값을 허용하지 않으므로 키를 삭제할 수는 없습니다. 숫자는 정규화하여 비교하므로 `12`와 `12.0`은 같은 값입니다.
+
 ## 이벤트와 Outbox
 
-`content.catalog.events` 계약에는 카테고리 이벤트가 없으므로 카테고리 변경은 이벤트를 남기지 않습니다. 다음 단위(Catalog)가 바로 쓸 수 있도록 발행 경로는 준비했습니다.
+`content.catalog.events` 계약에는 카테고리 이벤트가 없으므로 카테고리 변경은 이벤트를 남기지 않습니다. 콘텐츠 등록은 `item-registered.v1`, 실제 변경이 있는 수정은 `item-updated.v1`을 같은 트랜잭션에서 outbox에 남깁니다.
 
 - `shared.event.ContentEvents`가 봉투 1.1.0 형식의 CloudEvent를 만들고 type에서 topic을 정합니다(`content.catalog.item-registered.v1` → `content.catalog.events`).
 - `ContentOutbox.append`는 호출자 트랜잭션 안에서만(`MANDATORY`) `outbox_event`에 씁니다.
-- `ContentOutboxRelay`가 sequence 순서로 한 건씩 Kafka에 보내고, 브로커 ACK 뒤에 발행 시각을 저장합니다. 재전송 시 같은 CloudEvent ID가 유지되므로 소비자는 ID로 중복을 막습니다. record key는 `partitionkey`, 헤더는 `content-type: application/cloudevents+json`입니다.
-
-Catalog 생산자를 연결하기 전에 다음을 먼저 해야 합니다(독립 리뷰 2284b11f 비블로커).
-- 같은 key의 순서: 같은 key 쓰기와 `append`를 같은 트랜잭션에서 직렬화합니다. 그러지 않으면 낮은 sequence를 받은 트랜잭션이 늦게 커밋될 때 다른 트랜잭션이 먼저 발행될 수 있습니다.
-- 실패 격리: 전송할 수 없는 행 하나가 전체 릴레이를 막지 않도록 key별 순서를 지키면서 실패 key에 백오프와 복구 경로를 둡니다.
-- 재전송 검증: 커밋 역전, 브로커 실패, ACK 뒤 DB 롤백에서 같은 CloudEvent ID로 다시 보내는지 테스트합니다.
-- 생성 입력: 타입별 생성 경계에서 UUID v7과 payload `contentId`·봉투 key의 일치를 강제하고 부정 입력을 테스트합니다.
+- `catalog.application.CatalogEvents`가 이벤트 4종의 생성 경계입니다. 이벤트 ID, `contentId`, `parentId`는 UUID v7이어야 하고, payload의 `contentId`는 봉투의 partition key와 같아야 합니다(`ContentEvents.build`도 확인). 그 밖에 빈 `changedFields`, 등록 이벤트의 `REJECTED`, 형식에 맞지 않는 반려 사유 키와 traceparent도 생성 시점에 거부합니다.
+- 같은 key의 순서는 두 단계로 지킵니다. 첫째, 같은 콘텐츠에 대한 쓰기는 행 잠금(`FOR UPDATE`)으로 직렬화합니다. 둘째, `append`는 key별 트랜잭션 advisory lock을 잡습니다. 따라서 같은 key에서 뒤 sequence가 앞 sequence보다 먼저 커밋되지 않습니다. 한 트랜잭션은 key 하나에만 append합니다. 여러 key를 서로 다른 순서로 append하면 advisory lock 데드락이 생길 수 있습니다.
+- `ContentOutboxRelay`는 key마다 가장 오래된 미발행 행만 autocommit 문장 하나로 claim합니다(2분 리스, `FOR UPDATE SKIP LOCKED`). Kafka 응답을 기다리는 동안에는 트랜잭션이나 행 잠금을 잡지 않습니다. record key는 `partitionkey`, 헤더는 `content-type: application/cloudevents+json`입니다. 폴링 간격은 `content.kafka.relay-delay-ms`(기본 250)입니다.
+- 실패 격리: 전송에 실패하거나 시간이 초과된 행은 1초부터 두 배씩, 최대 5분까지 `next_attempt_at`으로 미뤄집니다. 이때 같은 key의 뒤 행만 막히고 다른 key는 계속 발행됩니다(WARN 로그에 id, key, attempts를 남김). 막힌 key는 `SELECT partition_key, id, attempts, next_attempt_at FROM outbox_event WHERE published_at IS NULL AND attempts > 0 ORDER BY sequence_number`로 확인합니다.
+- 재전송: ACK를 받은 뒤 완료 기록에 실패하거나 리스를 잃으면, 리스가 만료된 뒤 같은 CloudEvent ID로 다시 보냅니다(at-least-once). 소비자는 ID로 중복을 막고, `item-updated`의 순서는 `version`으로 판단합니다. 리스를 넘겨받은 뒤 도착한 옛 소유자의 완료 기록은 claim token이 맞지 않아 무시됩니다.
 
 ## 패키지
 
@@ -60,7 +77,8 @@ Catalog 생산자를 연결하기 전에 다음을 먼저 해야 합니다(독�
 | 패키지 | 상태 |
 | --- | --- |
 | `category` | 구현 |
-| `catalog`, `tag`, `search`, `external` | 예약(각 폴더의 README). Catalog·Tag·Search·External ID 단위에서 구현 |
+| `catalog` | 구현(등록·조회·수정, 이벤트 생성 경계) |
+| `tag`, `search`, `external` | 예약(각 폴더의 README). Tag·Search·External ID 단위에서 구현 |
 | `shared.domain` | 실패 유형, 페이지, UUID v7 |
 | `shared.event` | CloudEvent 생성, outbox, Kafka 릴레이 |
 | `shared.web` | JWT 검증·권한, RFC 9457 Problem 응답 |

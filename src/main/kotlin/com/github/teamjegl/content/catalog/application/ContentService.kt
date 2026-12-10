@@ -118,22 +118,44 @@ class ContentService(
         ifMatch: String?,
         context: WriteContext,
     ): Content {
-        val current = store.lock(id)?.takeIf { it.visibleTo(context.viewer) } ?: throw notFound()
-        if (current.registeredBy != context.viewer.principal) throw ContentForbidden()
-        if (ifMatch != null && !ETags.matches(ifMatch, current.version)) throw PreconditionFailed()
+        val current = editable(id, ifMatch, context.viewer)
         if (change.categoryKey != null && change.categoryKey != current.categoryKey) {
             requireUsableCategory(change.categoryKey)
         }
         val parent = change.parentId?.value
-        if (parent != null && parent != current.parentId) {
-            store.lockHierarchy()
-            requireVisibleParent(parent, context.viewer)
-            if (parent == id || store.lineageReaches(parent, id)) throw ContentConflict(PARENT_CYCLE)
-        }
+        if (parent != null && parent != current.parentId) requireAcyclicParent(id, parent, context.viewer)
         val update = current.update(change, now()) ?: return current
         store.update(update.content)
         outbox.append(CatalogEvents.updated(update.content, update.changed, traceparent = context.traceparent))
         return update.content
+    }
+
+    /** Locks the row; hidden content is not found, visible content of someone else is forbidden (Q-09 open). */
+    private fun editable(
+        id: UUID,
+        ifMatch: String?,
+        viewer: Viewer,
+    ): Content {
+        val current = store.lock(id)?.takeIf { it.visibleTo(viewer) } ?: throw notFound()
+        if (current.registeredBy != viewer.principal) throw ContentForbidden()
+        return current.also { requireMatch(ifMatch, it.version) }
+    }
+
+    private fun requireMatch(
+        ifMatch: String?,
+        version: Int,
+    ) {
+        if (ifMatch != null && !ETags.matches(ifMatch, version)) throw PreconditionFailed()
+    }
+
+    private fun requireAcyclicParent(
+        id: UUID,
+        parent: UUID,
+        viewer: Viewer,
+    ) {
+        store.lockHierarchy()
+        requireVisibleParent(parent, viewer)
+        if (parent == id || store.lineageReaches(parent, id)) throw ContentConflict(PARENT_CYCLE)
     }
 
     private fun requireUsableCategory(key: CategoryKey) {

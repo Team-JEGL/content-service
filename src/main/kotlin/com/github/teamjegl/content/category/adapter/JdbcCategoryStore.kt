@@ -28,21 +28,30 @@ class JdbcCategoryStore(
             .optional()
             .orElse(null)
 
-    override fun lineage(key: CategoryKey): List<CategoryKey> =
-        db
-            .sql(
-                """
-                WITH RECURSIVE lineage (category_key, parent_key, depth) AS (
-                    SELECT category_key, parent_key, 0 FROM category WHERE category_key = :key
-                    UNION ALL
-                    SELECT c.category_key, c.parent_key, l.depth + 1
-                    FROM category c JOIN lineage l ON c.category_key = l.parent_key
-                ) CYCLE category_key SET is_cycle USING visited
-                SELECT category_key FROM lineage WHERE NOT is_cycle ORDER BY depth
-                """.trimIndent(),
-            ).param("key", key.value)
-            .query { row, _ -> CategoryKey(row.getString("category_key")) }
-            .list()
+    override fun lineage(
+        key: CategoryKey,
+        stopAt: CategoryKey?,
+    ): List<CategoryKey> {
+        val parents =
+            db
+                .sql(
+                    """
+                    WITH RECURSIVE lineage (category_key, parent_key) AS (
+                        SELECT category_key, parent_key FROM category WHERE category_key = :key
+                        UNION
+                        SELECT c.category_key, c.parent_key
+                        FROM category c JOIN lineage l ON c.category_key = l.parent_key
+                        WHERE l.category_key IS DISTINCT FROM CAST(:stop AS text)
+                    )
+                    SELECT category_key, parent_key FROM lineage
+                    """.trimIndent(),
+                ).param("key", key.value)
+                .param("stop", stopAt?.value)
+                .query { row, _ -> row.getString("category_key") to row.getString("parent_key") }
+                .list()
+                .toMap()
+        return ancestry(key.value, stopAt?.value, parents).map(::CategoryKey)
+    }
 
     override fun page(
         parent: CategoryKey?,
@@ -120,6 +129,22 @@ class JdbcCategoryStore(
         )
 
     private companion object {
+        /**
+         * Orders the rows of the lineage query from [start] upwards. The query uses `UNION`, which drops a repeated
+         * row and so ends on a cycle written directly to the database, with one indexed lookup per ancestor. The
+         * `CYCLE` clause it replaces copied a visited path per row, which is quadratic in the depth.
+         */
+        fun ancestry(
+            start: String,
+            stop: String?,
+            parents: Map<String, String?>,
+        ): List<String> {
+            val chain = linkedSetOf<String>()
+            var current: String? = start.takeIf(parents::containsKey)
+            while (current != null && chain.add(current) && current != stop) current = parents[current]
+            return chain.toList()
+        }
+
         const val COLUMNS = "id, category_key, parent_key, names, active, created_at, updated_at"
 
         /** Advisory lock id for category hierarchy changes ("category" in ASCII). */

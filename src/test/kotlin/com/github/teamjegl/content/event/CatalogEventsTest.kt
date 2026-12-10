@@ -68,7 +68,13 @@ class CatalogEventsTest {
         val approved =
             CatalogEvents.approved(content(), reviewer, Instant.parse("2026-11-29T14:00:00Z"))
         val approvedJson = verify(approved, "content.catalog.item-approved.v1")
-        assertThat(approvedJson.path("data").path("reviewedBy").path("id").asText()).isEqualTo(reviewer.id.toString())
+        assertThat(
+            approvedJson
+                .path("data")
+                .path("reviewedBy")
+                .path("id")
+                .asText(),
+        ).isEqualTo(reviewer.id.toString())
         val rejected =
             CatalogEvents.rejected(contentId, reviewer, null, Instant.parse("2026-11-29T15:00:00Z"))
         val rejectedJson = verify(rejected, "content.catalog.item-rejected.v1")
@@ -94,7 +100,7 @@ class CatalogEventsTest {
         assertThrows<IllegalArgumentException> {
             CatalogEvents.registered(content().copy(reviewStatus = ReviewStatus.REJECTED))
         }
-        assertThrows<IllegalArgumentException> { CatalogEvents.updated(content().copy(version = 0), setOf(ContentField.TITLE)) }
+        assertThrows<IllegalArgumentException> { CatalogEvents.updated(content(), setOf(ContentField.TITLE)) }
         assertThrows<IllegalArgumentException> {
             CatalogEvents.rejected(contentId, reviewer, "free text reason", Instant.EPOCH)
         }
@@ -148,7 +154,8 @@ class CatalogEventsTest {
         event: ContentEvent,
         type: String,
     ): com.fasterxml.jackson.databind.JsonNode {
-        val record = ConsumerRecord(event.topic, 0, 0, event.partitionKey.toString(), JsonMapper().writeValueAsString(event.envelope))
+        val payload = JsonMapper().writeValueAsString(event.envelope)
+        val record = ConsumerRecord(event.topic, 0, 0, event.partitionKey.toString(), payload)
         record.headers().add("content-type", "application/cloudevents+json".toByteArray())
         return ContentEventContract.verify(record, type)
     }

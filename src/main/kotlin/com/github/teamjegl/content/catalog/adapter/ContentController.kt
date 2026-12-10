@@ -69,7 +69,11 @@ class ContentController(
         return ok(contents.update(id, change, ifMatch, context(authentication, traceparent)))
     }
 
-    private fun ok(content: Content) = ResponseEntity.ok().eTag(ETags.of(content.version)).body(ContentResponse.of(content))
+    private fun ok(content: Content) =
+        ResponseEntity
+            .ok()
+            .eTag(ETags.of(content.version))
+            .body(ContentResponse.of(content))
 
     private fun context(
         authentication: JwtAuthenticationToken,
@@ -122,7 +126,11 @@ data class ContentResponse(
                 attributes = content.attributes.values,
                 visibility = content.visibility.name,
                 reviewStatus = content.reviewStatus.name,
-                registeredBy = linkedMapOf("type" to content.registeredBy.type.name, "id" to content.registeredBy.id.toString()),
+                registeredBy =
+                    linkedMapOf(
+                        "type" to content.registeredBy.type.name,
+                        "id" to content.registeredBy.id.toString(),
+                    ),
                 version = content.version,
                 createdAt = content.createdAt.toString(),
                 updatedAt = content.updatedAt.toString(),

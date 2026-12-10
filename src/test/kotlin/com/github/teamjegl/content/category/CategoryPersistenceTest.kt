@@ -79,6 +79,50 @@ class CategoryPersistenceTest
             assertThat(store.lineage(bottom.key)).containsExactly(bottom.key, middle.key, top.key)
             assertThat(store.lineage(top.key)).containsExactly(top.key)
             assertThat(store.lineage(CategoryKey("lineage-none"))).isEmpty()
+            assertThat(store.lineage(bottom.key, stopAt = middle.key)).containsExactly(bottom.key, middle.key)
+            assertThat(store.lineage(bottom.key, stopAt = bottom.key)).containsExactly(bottom.key)
+            assertThat(store.lineage(bottom.key, stopAt = CategoryKey("lineage-other"))).hasSize(3)
+        }
+
+        /**
+         * Measures the cycle check without a depth limit: the walk is one primary key lookup per ancestor and stops
+         * at the category being moved. The numbers go to the test output as evidence for the PR (no timing assert).
+         */
+        @Test
+        fun `the cycle check walks deep chains with one indexed lookup per ancestor`() {
+            val depth = 10_000
+            db
+                .sql(
+                    """
+                    INSERT INTO category (id, category_key, parent_key, names, active, created_at, updated_at)
+                    SELECT gen_random_uuid(), 'chain-' || i, CASE WHEN i = 0 THEN NULL ELSE 'chain-' || (i - 1) END,
+                        '{"ko":"깊이"}'::jsonb, TRUE, now(), now()
+                    FROM generate_series(0, :depth) AS i ORDER BY i
+                    """.trimIndent(),
+                ).param("depth", depth)
+                .update()
+            val bottom = CategoryKey("chain-$depth")
+            store.lineage(bottom)
+            val full = measure { store.lineage(bottom) }
+            val early = measure { store.lineage(bottom, stopAt = CategoryKey("chain-${depth - 10}")) }
+            assertThat(full.first).hasSize(depth + 1)
+            assertThat(early.first).hasSize(11)
+            println("category lineage depth=$depth full=${full.second}ms stopAt10=${early.second}ms")
+        }
+
+        @Test
+        fun `lineage ends on a cycle written directly to the database`() {
+            insertRaw("loop-a", null, """{"ko":"a"}""")
+            insertRaw("loop-b", "loop-a", """{"ko":"b"}""")
+            db.sql("UPDATE category SET parent_key = 'loop-b' WHERE category_key = 'loop-a'").update()
+            val lineage = store.lineage(CategoryKey("loop-a"))
+            assertThat(lineage).containsExactly(CategoryKey("loop-a"), CategoryKey("loop-b"))
+        }
+
+        private fun <T> measure(block: () -> T): Pair<T, Long> {
+            val start = System.nanoTime()
+            val result = block()
+            return result to (System.nanoTime() - start) / 1_000_000
         }
 
         @Test

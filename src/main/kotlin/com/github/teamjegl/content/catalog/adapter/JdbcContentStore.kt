@@ -56,11 +56,11 @@ class JdbcContentStore(
                 """
                 WITH RECURSIVE lineage (id, parent_id) AS (
                     SELECT id, parent_id FROM content WHERE id = :id
-                    UNION ALL
+                    UNION
                     SELECT c.id, c.parent_id FROM content c JOIN lineage l ON c.id = l.parent_id
                     WHERE l.id <> :target
-                ) CYCLE id SET is_cycle USING visited
-                SELECT EXISTS (SELECT 1 FROM lineage WHERE id = :target AND NOT is_cycle)
+                )
+                SELECT EXISTS (SELECT 1 FROM lineage WHERE id = :target)
                 """.trimIndent(),
             ).param("id", id)
             .param("target", target)
@@ -131,7 +131,10 @@ class JdbcContentStore(
             ).param("principal", key.principal)
             .param("key", key.key)
             .query { row, _ ->
-                key.copy(requestHash = row.getString("request_hash"), contentId = row.getObject("content_id", UUID::class.java))
+                key.copy(
+                    requestHash = row.getString("request_hash"),
+                    contentId = row.getObject("content_id", UUID::class.java),
+                )
             }.single()
     }
 
