@@ -1,0 +1,129 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:team-jegl:contracts:content-service:event:content.catalog.item-updated.v1",
+  "title": "content.catalog.item-updated.v1 — 콘텐츠 변경됨",
+  "description": "콘텐츠 정보가 바뀌었다. changedFields는 바뀐 항목 이름, 나머지는 변경 후 요약이다. 같은 contentId의 순서는 version으로 판단한다. 수정 후 재검수 여부는 Q-09. 소비자는 visibility PRIVATE 이거나 reviewStatus가 APPROVED가 아닌 콘텐츠를 다른 사용자에게 노출하지 않는다.",
+  "x-topic": "content.catalog.events",
+  "x-producer": "content-service",
+  "x-consumers": [
+    "recommendation-service (E4, 계획)"
+  ],
+  "x-partition-key": "/data/contentId",
+  "x-pending-decision": [
+    "Q-09"
+  ],
+  "x-envelope-note": "cloudevent-envelope 1.1.0은 platform-common 변경 요청(PLATFORM_COMMON_CHANGES.md). 1.0.0은 source /social-service·/content-service를 거부한다",
+  "allOf": [
+    {
+      "$ref": "urn:team-jegl:contracts:platform-common:schema:cloudevent-envelope:1.1.0"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "content.catalog.item-updated.v1"
+    },
+    "source": {
+      "const": "/content-service"
+    },
+    "subject": {
+      "type": "string",
+      "pattern": "^content/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "dataschema": {
+      "const": "urn:team-jegl:contracts:content-service:event:content.catalog.item-updated.v1"
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    }
+  },
+  "$defs": {
+    "data": {
+      "type": "object",
+      "required": [
+        "contentId",
+        "version",
+        "changedFields",
+        "categoryKey",
+        "title",
+        "parentId",
+        "visibility",
+        "reviewStatus",
+        "updatedAt"
+      ],
+      "properties": {
+        "contentId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "changedFields": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "categoryKey",
+              "title",
+              "originalTitle",
+              "description",
+              "parentId",
+              "tags",
+              "externalIds",
+              "releaseDate",
+              "attributes",
+              "visibility"
+            ]
+          }
+        },
+        "categoryKey": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,39}$",
+          "description": "카테고리 키(데이터로 관리, enum 아님)"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "parentId": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/uuidV7"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "visibility": {
+          "enum": [
+            "PUBLIC",
+            "PRIVATE"
+          ]
+        },
+        "reviewStatus": {
+          "enum": [
+            "PENDING",
+            "APPROVED",
+            "REJECTED"
+          ]
+        },
+        "updatedAt": {
+          "$ref": "#/$defs/instant"
+        }
+      },
+      "additionalProperties": false
+    },
+    "uuidV7": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "instant": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    }
+  }
+}
