@@ -107,7 +107,7 @@ class ContentSecurity(
                     token == null -> "AUTH_FORBIDDEN"
                     token.authorities.none { it.authority == "SCOPE_$scope" } -> "AUTH_INSUFFICIENT_SCOPE"
                     !userToken(token.token) -> "AUTH_FORBIDDEN"
-                    admin && "mfa" !in token.token.getClaimAsStringList("amr").orEmpty() -> "AUTH_MFA_REQUIRED"
+                    admin && !mfa(token.token) -> "AUTH_MFA_REQUIRED"
                     else -> null
                 }
             if (failure != null) {
@@ -121,6 +121,12 @@ class ContentSecurity(
         isUuid7(jwt.subject) && jwt.subject != jwt.getClaimAsString("client_id") &&
             userClaims.all(jwt.claims::containsKey)
 
+    /**
+     * Reads `amr` as a JSON string array only. Spring's `getClaimAsStringList` would turn a scalar `"mfa"` into
+     * a one-element list; such tokens are already rejected by [wellFormedUserClaims], and this check stays strict.
+     */
+    private fun mfa(jwt: Jwt): Boolean = (jwt.claims["amr"] as? List<*>)?.contains("mfa") == true
+
     private fun validateClaims(jwt: Jwt): OAuth2TokenValidatorResult {
         val raw = SignedJWT.parse(jwt.tokenValue).payload.toJSONObject()
         val valid =
@@ -128,13 +134,36 @@ class ContentSecurity(
                 jwt.audience.orEmpty().contains(AUDIENCE) &&
                 validLifetime(jwt) &&
                 raw.nonemptyString("sub", MAX_CLAIM) && raw.nonemptyString("client_id", MAX_CLAIM) &&
-                raw.nonemptyString("jti", MAX_CLAIM) && raw["scope"] is String
+                raw.nonemptyString("jti", MAX_CLAIM) && raw["scope"] is String &&
+                wellFormedUserClaims(raw)
         return if (valid) {
             OAuth2TokenValidatorResult.success()
         } else {
             OAuth2TokenValidatorResult.failure(OAuth2Error("invalid_token"))
         }
     }
+
+    /**
+     * User claims are optional (service tokens have none), but when present they must have the shape of
+     * AUTH_INTERFACE: `roles` and `amr` are arrays of non-empty strings, `sid` a non-empty string and
+     * `auth_time` a positive integer (NumericDate). Any other shape rejects the whole token as invalid.
+     */
+    private fun wellFormedUserClaims(raw: Map<String, Any?>): Boolean =
+        raw.optional("roles", ::stringArray) &&
+            raw.optional("amr", ::stringArray) &&
+            raw.optional("sid", ::sessionId) &&
+            raw.optional("auth_time", ::numericDate)
+
+    private fun Map<String, Any?>.optional(
+        name: String,
+        valid: (Any?) -> Boolean,
+    ) = !containsKey(name) || valid(get(name))
+
+    private fun stringArray(value: Any?) = value is List<*> && value.all { it is String && it.isNotBlank() }
+
+    private fun sessionId(value: Any?) = value is String && value.isNotBlank() && value.length <= MAX_CLAIM
+
+    private fun numericDate(value: Any?) = (value is Long || value is Int) && (value as Number).toLong() > 0
 
     private fun validLifetime(jwt: Jwt): Boolean {
         val issued = jwt.issuedAt

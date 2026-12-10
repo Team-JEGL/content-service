@@ -95,7 +95,13 @@ class CategoryPersistenceTest
 
             val all = store.page(null, PageRequest(0, 100))
             assertThat(all.items.map { it.key.value }).isSorted()
-            assertThat(all.items.map { it.key.value }).contains("movie", "paged-parent", "paged-a")
+            assertThat(
+                all.items
+                    .first()
+                    .key.value,
+            ).isEqualTo("animation")
+            val total = db.sql("SELECT count(*) FROM category").query(Long::class.java).single()
+            assertThat(all.totalElements).isEqualTo(total)
         }
 
         @Test

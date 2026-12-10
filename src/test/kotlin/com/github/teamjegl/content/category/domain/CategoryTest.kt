@@ -42,6 +42,18 @@ class CategoryTest {
     }
 
     @Test
+    fun `name length counts code points and rejects characters jsonb cannot store`() {
+        val emoji = "🎬" // U+1F3AC, two UTF-16 units
+        assertThat(LocalizedNames.violations(mapOf("ko" to emoji.repeat(51)))).isEmpty()
+        assertThat(LocalizedNames.violations(mapOf("ko" to emoji.repeat(100)))).isEmpty()
+        assertThat(LocalizedNames.violations(mapOf("ko" to emoji.repeat(101)))).containsExactly("ko" to "LENGTH")
+        assertThat(LocalizedNames.violations(mapOf("ko" to "영화\u0000"))).containsExactly("ko" to "CHARACTER")
+        assertThat(LocalizedNames.violations(mapOf("ko" to "\uD800"))).containsExactly("ko" to "CHARACTER")
+        assertThat(LocalizedNames.violations(mapOf("ko" to "\uDC00x"))).containsExactly("ko" to "CHARACTER")
+        assertThrows<IllegalArgumentException> { LocalizedNames(mapOf("ko" to "\u0000")) }
+    }
+
+    @Test
     fun `localized names merge per language`() {
         val names = LocalizedNames(mapOf("ko-KR" to "영화"))
         val merged = names.merge(mapOf("en-US" to "Movie", "ko-KR" to "필름"))

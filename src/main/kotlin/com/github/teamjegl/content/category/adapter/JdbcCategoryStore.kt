@@ -37,12 +37,10 @@ class JdbcCategoryStore(
                     UNION ALL
                     SELECT c.category_key, c.parent_key, l.depth + 1
                     FROM category c JOIN lineage l ON c.category_key = l.parent_key
-                    WHERE l.depth < :maxDepth
-                )
-                SELECT category_key FROM lineage ORDER BY depth
+                ) CYCLE category_key SET is_cycle USING visited
+                SELECT category_key FROM lineage WHERE NOT is_cycle ORDER BY depth
                 """.trimIndent(),
             ).param("key", key.value)
-            .param("maxDepth", MAX_DEPTH)
             .query { row, _ -> CategoryKey(row.getString("category_key")) }
             .list()
 
@@ -123,7 +121,6 @@ class JdbcCategoryStore(
 
     private companion object {
         const val COLUMNS = "id, category_key, parent_key, names, active, created_at, updated_at"
-        const val MAX_DEPTH = 1000
 
         /** Advisory lock id for category hierarchy changes ("category" in ASCII). */
         const val HIERARCHY_LOCK = 0x63617465676f7279L

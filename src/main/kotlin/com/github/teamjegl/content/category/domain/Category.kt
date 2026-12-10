@@ -42,17 +42,25 @@ class LocalizedNames(
         private val languageTag = Regex("^[a-z]{2,3}(-[A-Z]{2})?$")
         private const val MAX_LENGTH = 100
 
-        /** Returns (language tag, violation code) pairs; an empty tag stands for the whole object. */
+        /**
+         * Returns (language tag, violation code) pairs; an empty tag stands for the whole object.
+         * Length counts Unicode code points (JSON Schema `maxLength`), not UTF-16 units. A name must also be
+         * storable in PostgreSQL JSONB, which rejects U+0000 and unpaired surrogates (`CHARACTER`).
+         */
         fun violations(values: Map<String, String>): List<Pair<String, String>> {
             if (values.isEmpty()) return listOf("" to "MIN_PROPERTIES")
             return values.mapNotNull { (tag, name) ->
                 when {
                     !languageTag.matches(tag) -> tag to "LANGUAGE_TAG"
-                    name.isEmpty() || name.length > MAX_LENGTH -> tag to "LENGTH"
+                    name.codePointCount(0, name.length) !in 1..MAX_LENGTH -> tag to "LENGTH"
+                    !storable(name) -> tag to "CHARACTER"
                     else -> null
                 }
             }
         }
+
+        private fun storable(name: String): Boolean =
+            name.codePoints().noneMatch { it == 0 || Character.getType(it) == Character.SURROGATE.toInt() }
     }
 }
 

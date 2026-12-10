@@ -256,6 +256,142 @@ class CategoryApiTest
             assertThat(outboxCount()).isEqualTo(before)
         }
 
+        @Test
+        fun `cycles are found beyond a thousand ancestors`() {
+            val prefix = uniqueKey("deep")
+            val depth = 1_100
+            db
+                .sql(
+                    """
+                    INSERT INTO category (id, category_key, parent_key, names, active, created_at, updated_at)
+                    SELECT gen_random_uuid(), :prefix || '-' || i,
+                        CASE WHEN i = 0 THEN NULL ELSE :prefix || '-' || (i - 1) END,
+                        '{"ko":"깊이"}'::jsonb, TRUE, now(), now()
+                    FROM generate_series(0, :depth) AS i ORDER BY i
+                    """.trimIndent(),
+                ).param("prefix", prefix)
+                .param("depth", depth)
+                .update()
+            val root = "$prefix-0"
+            val bottom = "$prefix-$depth"
+
+            assertProblem(patch(root, """{"parentKey":"$bottom"}"""), 409, "CONTENT_PARENT_CYCLE")
+            assertProblem(patch("$prefix-1", """{"parentKey":"$bottom"}"""), 409, "CONTENT_PARENT_CYCLE")
+            val leaf = uniqueKey("leaf")
+            create("""{"key":"$leaf","names":{"ko":"잎"}}""")
+            assertThat(patch(leaf, """{"parentKey":"$bottom"}""").statusCode()).isEqualTo(200)
+            assertProblem(patch(root, """{"parentKey":"$leaf"}"""), 409, "CONTENT_PARENT_CYCLE")
+            val rootParent = db.sql("SELECT parent_key FROM category WHERE category_key = ?").param(root)
+            assertThat(rootParent.query(String::class.java).optional()).isEmpty()
+        }
+
+        @ParameterizedTest
+        @MethodSource("malformedUserClaims")
+        fun `tokens with malformed user claims are rejected before the MFA decision`(claims: Map<String, Any>) {
+            val token = MockIssuer.user("$CATALOG_READ content.category:manage", mfa = true, overrides = claims)
+            val response = create("""{"key":"${uniqueKey("malformed")}","names":{"ko":"형식"}}""", token)
+            assertProblem(response, 401, "AUTH_UNAUTHENTICATED")
+            assertThat(response.headers().firstValue("WWW-Authenticate")).hasValue("Bearer error=\"invalid_token\"")
+            assertProblem(call("GET", "/api/v1/categories", token), 401, "AUTH_UNAUTHENTICATED")
+        }
+
+        @Test
+        fun `names are measured in code points and must be storable`() {
+            val emoji = "🎬"
+            val key = uniqueKey("unicode")
+            val fiftyOne = create("""{"key":"$key","names":{"ko":"${emoji.repeat(51)}"}}""")
+            assertThat(fiftyOne.statusCode()).describedAs(fiftyOne.body()).isEqualTo(201)
+            assertThat(
+                json
+                    .readTree(fiftyOne.body())
+                    .path("names")
+                    .path("ko")
+                    .asText(),
+            ).isEqualTo(emoji.repeat(51))
+            assertThat(create(named(uniqueKey("hundred"), emoji.repeat(100))).statusCode())
+                .isEqualTo(201)
+            assertFieldError(create(named(uniqueKey("long"), emoji.repeat(101))), "LENGTH")
+            assertFieldError(create("""{"key":"${uniqueKey("nul")}","names":{"ko":"a\u0000b"}}"""), "CHARACTER")
+
+            assertThat(patch(key, """{"names":{"ko":"${emoji.repeat(100)}"}}""").statusCode()).isEqualTo(200)
+            assertFieldError(patch(key, """{"names":{"ko":"${emoji.repeat(101)}"}}"""), "LENGTH")
+            assertFieldError(patch(key, """{"names":{"ko":"\u0000"}}"""), "CHARACTER")
+            val stored = db.sql("SELECT names->>'ko' FROM category WHERE category_key = ?").param(key)
+            assertThat(stored.query(String::class.java).single()).isEqualTo(emoji.repeat(100))
+        }
+
+        @Test
+        fun `deactivation and new children are serialized`() {
+            repeat(8) { round ->
+                val parent = uniqueKey("race")
+                create("""{"key":"$parent","names":{"ko":"경합"}}""")
+                val child = uniqueKey("race-child")
+                val start = CountDownLatch(1)
+                val (attach, deactivate) =
+                    Executors.newFixedThreadPool(2).use { pool ->
+                        val attach =
+                            pool.submit<HttpResponse<String>> {
+                                start.await(5, TimeUnit.SECONDS)
+                                create("""{"key":"$child","parentKey":"$parent","names":{"ko":"하위"}}""")
+                            }
+                        val deactivate =
+                            pool.submit<HttpResponse<String>> {
+                                start.await(5, TimeUnit.SECONDS)
+                                patch(parent, """{"active":false}""")
+                            }
+                        start.countDown()
+                        attach.get(15, TimeUnit.SECONDS) to deactivate.get(15, TimeUnit.SECONDS)
+                    }
+                assertThat(deactivate.statusCode()).describedAs("round $round").isEqualTo(200)
+                val deactivatedAt = json.readTree(deactivate.body()).instant("updatedAt")
+                when (attach.statusCode()) {
+                    201 -> {
+                        val createdAt = json.readTree(attach.body()).instant("createdAt")
+                        assertThat(createdAt).isBeforeOrEqualTo(deactivatedAt)
+                    }
+
+                    else -> {
+                        assertFieldError(attach, "INACTIVE")
+                    }
+                }
+            }
+        }
+
+        @Test
+        fun `existing links under an inactive parent are kept`() {
+            val parent = uniqueKey("dormant")
+            val child = uniqueKey("dormant-child")
+            val other = uniqueKey("dormant-other")
+            create("""{"key":"$parent","names":{"ko":"휴면"}}""")
+            create("""{"key":"$child","parentKey":"$parent","names":{"ko":"하위"}}""")
+            create("""{"key":"$other","names":{"ko":"다른"}}""")
+            patch(parent, """{"active":false}""")
+            patch(other, """{"active":false}""")
+
+            val renamed = patch(child, """{"names":{"en":"Child"}}""")
+            assertThat(renamed.statusCode()).isEqualTo(200)
+            assertThat(json.readTree(renamed.body()).path("parentKey").asText()).isEqualTo(parent)
+            assertThat(json.readTree(renamed.body()).path("active").asBoolean()).isTrue()
+            assertThat(patch(child, """{"parentKey":"$parent"}""").statusCode()).isEqualTo(200)
+            assertFieldError(patch(child, """{"parentKey":"$other"}"""), "INACTIVE")
+            val grandKey = uniqueKey("dormant-grand")
+            val grandChild = create("""{"key":"$grandKey","parentKey":"$child","names":{"ko":"손자"}}""")
+            assertThat(grandChild.statusCode()).describedAs("only the direct parent must be active").isEqualTo(201)
+        }
+
+        private fun named(
+            key: String,
+            korean: String,
+        ) = """{"key":"$key","names":{"ko":"$korean"}}"""
+
+        private fun assertFieldError(
+            response: HttpResponse<String>,
+            code: String,
+        ) {
+            assertProblem(response, 400, "VALIDATION_FAILED")
+            assertThat(json.readTree(response.body()).path("errors").map { it.path("code").asText() }).contains(code)
+        }
+
         private fun outboxCount() = db.sql("SELECT count(*) FROM outbox_event").query(Long::class.java).single()
 
         private fun keys(response: HttpResponse<String>): List<String> {
@@ -265,7 +401,10 @@ class CategoryApiTest
 
         private fun JsonNode.instant(name: String): Instant = Instant.parse(path(name).asText())
 
-        private fun create(body: String) = call("POST", "/api/v1/categories", admin, body)
+        private fun create(
+            body: String,
+            token: String = admin,
+        ) = call("POST", "/api/v1/categories", token, body)
 
         private fun uniqueKey(prefix: String) = "$prefix-${sequence.incrementAndGet()}-$run"
 
@@ -326,6 +465,19 @@ class CategoryApiTest
                 )
 
             private const val NAMES = """"names":{"ko":"이름"}"""
+
+            @JvmStatic
+            fun malformedUserClaims(): List<Map<String, Any>> =
+                listOf(
+                    mapOf("amr" to "mfa"),
+                    mapOf("amr" to listOf("mfa", 1)),
+                    mapOf("amr" to listOf("mfa", "")),
+                    mapOf("roles" to "TEST_OPERATOR"),
+                    mapOf("sid" to 5),
+                    mapOf("sid" to ""),
+                    mapOf("auth_time" to "1700000000"),
+                    mapOf("auth_time" to 1.5),
+                )
 
             @JvmStatic
             fun invalidCreateBodies(): List<Arguments> =
