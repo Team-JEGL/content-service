@@ -16,6 +16,8 @@ spring:
       filter:
         enabled: false
 content:
+  kafka:
+    relay-delay-ms: 250
   security:
     issuer: ${CONTENT_JWT_ISSUER}
     jwk-set-uri: ${CONTENT_JWT_JWK_SET_URI:}
