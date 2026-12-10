@@ -1,0 +1,197 @@
+package com.github.teamjegl.content.catalog.adapter
+
+import com.github.teamjegl.content.catalog.application.ContentStore
+import com.github.teamjegl.content.catalog.application.RegistrationKey
+import com.github.teamjegl.content.catalog.domain.Content
+import com.github.teamjegl.content.catalog.domain.ContentAttributes
+import com.github.teamjegl.content.catalog.domain.PrincipalRef
+import com.github.teamjegl.content.catalog.domain.PrincipalType
+import com.github.teamjegl.content.catalog.domain.ReviewStatus
+import com.github.teamjegl.content.catalog.domain.Visibility
+import com.github.teamjegl.content.category.domain.CategoryKey
+import org.springframework.jdbc.core.simple.JdbcClient
+import org.springframework.stereotype.Repository
+import tools.jackson.databind.JsonNode
+import tools.jackson.databind.json.JsonMapper
+import java.sql.ResultSet
+import java.time.LocalDate
+import java.time.OffsetDateTime
+import java.time.ZoneOffset
+import java.util.UUID
+
+@Repository
+class JdbcContentStore(
+    private val db: JdbcClient,
+    private val mapper: JsonMapper,
+) : ContentStore {
+    override fun find(id: UUID): Content? = select("SELECT $COLUMNS FROM content WHERE id = ?", id)
+
+    override fun lock(id: UUID): Content? = select("SELECT $COLUMNS FROM content WHERE id = ? FOR UPDATE", id)
+
+    private fun select(
+        sql: String,
+        id: UUID,
+    ): Content? =
+        db
+            .sql(sql)
+            .param(id)
+            .query { row, _ -> map(row) }
+            .optional()
+            .orElse(null)
+
+    override fun categoryActive(key: CategoryKey): Boolean? =
+        db
+            .sql("SELECT active FROM category WHERE category_key = ? FOR SHARE")
+            .param(key.value)
+            .query(Boolean::class.java)
+            .optional()
+            .orElse(null)
+
+    override fun lineageReaches(
+        id: UUID,
+        target: UUID,
+    ): Boolean =
+        db
+            .sql(
+                """
+                WITH RECURSIVE lineage (id, parent_id) AS (
+                    SELECT id, parent_id FROM content WHERE id = :id
+                    UNION ALL
+                    SELECT c.id, c.parent_id FROM content c JOIN lineage l ON c.id = l.parent_id
+                    WHERE l.id <> :target
+                ) CYCLE id SET is_cycle USING visited
+                SELECT EXISTS (SELECT 1 FROM lineage WHERE id = :target AND NOT is_cycle)
+                """.trimIndent(),
+            ).param("id", id)
+            .param("target", target)
+            .query(Boolean::class.java)
+            .single()
+
+    override fun insert(content: Content) {
+        db
+            .sql(
+                """
+                INSERT INTO content (id, category_key, title, original_title, description, parent_id, release_date,
+                    attributes, visibility, review_status, registered_by_type, registered_by_id, version,
+                    created_at, updated_at)
+                VALUES (:id, :category, :title, :originalTitle, :description, :parent, :releaseDate,
+                    CAST(:attributes AS jsonb), :visibility, :reviewStatus, :registrantType, :registrantId, :version,
+                    :createdAt, :updatedAt)
+                """.trimIndent(),
+            ).bind(content)
+            .update()
+    }
+
+    override fun update(content: Content) {
+        val changed =
+            db
+                .sql(
+                    """
+                    UPDATE content SET category_key = :category, title = :title, original_title = :originalTitle,
+                        description = :description, parent_id = :parent, release_date = :releaseDate,
+                        attributes = CAST(:attributes AS jsonb), visibility = :visibility,
+                        review_status = :reviewStatus, version = :version, updated_at = :updatedAt
+                    WHERE id = :id AND version = :version - 1
+                    """.trimIndent(),
+                ).bind(content)
+                .update()
+        check(changed == 1) { "Content row was not updated" }
+    }
+
+    override fun lockHierarchy() {
+        db
+            .sql("SELECT pg_advisory_xact_lock(?)")
+            .param(HIERARCHY_LOCK)
+            .query { _, _ -> }
+            .list()
+    }
+
+    override fun claimKey(key: RegistrationKey): RegistrationKey? {
+        val inserted =
+            db
+                .sql(
+                    """
+                    INSERT INTO content_registration_key (principal_id, idempotency_key, request_hash, content_id,
+                        created_at)
+                    VALUES (:principal, :key, :hash, :content, clock_timestamp())
+                    ON CONFLICT (principal_id, idempotency_key) DO NOTHING
+                    """.trimIndent(),
+                ).param("principal", key.principal)
+                .param("key", key.key)
+                .param("hash", key.requestHash)
+                .param("content", key.contentId)
+                .update()
+        if (inserted == 1) return null
+        return db
+            .sql(
+                """
+                SELECT request_hash, content_id FROM content_registration_key
+                WHERE principal_id = :principal AND idempotency_key = :key
+                """.trimIndent(),
+            ).param("principal", key.principal)
+            .param("key", key.key)
+            .query { row, _ ->
+                key.copy(requestHash = row.getString("request_hash"), contentId = row.getObject("content_id", UUID::class.java))
+            }.single()
+    }
+
+    private fun JdbcClient.StatementSpec.bind(content: Content) =
+        param("id", content.id)
+            .param("category", content.categoryKey.value)
+            .param("title", content.title)
+            .param("originalTitle", content.originalTitle)
+            .param("description", content.description)
+            .param("parent", content.parentId)
+            .param("releaseDate", content.releaseDate)
+            .param("attributes", mapper.writeValueAsString(content.attributes.values))
+            .param("visibility", content.visibility.name)
+            .param("reviewStatus", content.reviewStatus.name)
+            .param("registrantType", content.registeredBy.type.name)
+            .param("registrantId", content.registeredBy.id)
+            .param("version", content.version)
+            .param("createdAt", content.createdAt.atOffset(ZoneOffset.UTC))
+            .param("updatedAt", content.updatedAt.atOffset(ZoneOffset.UTC))
+
+    private fun map(row: ResultSet) =
+        Content(
+            id = row.getObject("id", UUID::class.java),
+            categoryKey = CategoryKey(row.getString("category_key")),
+            title = row.getString("title"),
+            originalTitle = row.getString("original_title"),
+            description = row.getString("description"),
+            parentId = row.getObject("parent_id", UUID::class.java),
+            releaseDate = row.getObject("release_date", LocalDate::class.java),
+            attributes = ContentAttributes(attributes(mapper.readTree(row.getString("attributes")))),
+            visibility = Visibility.valueOf(row.getString("visibility")),
+            reviewStatus = ReviewStatus.valueOf(row.getString("review_status")),
+            registeredBy =
+                PrincipalRef(
+                    PrincipalType.valueOf(row.getString("registered_by_type")),
+                    row.getObject("registered_by_id", UUID::class.java),
+                ),
+            version = row.getInt("version"),
+            createdAt = row.getObject("created_at", OffsetDateTime::class.java).toInstant(),
+            updatedAt = row.getObject("updated_at", OffsetDateTime::class.java).toInstant(),
+        )
+
+    private companion object {
+        const val COLUMNS =
+            "id, category_key, title, original_title, description, parent_id, release_date, attributes, visibility, " +
+                "review_status, registered_by_type, registered_by_id, version, created_at, updated_at"
+
+        /** Advisory lock id for content parent changes ("contents" in ASCII). */
+        const val HIERARCHY_LOCK = 0x636f6e74656e7473L
+
+        /** Attribute values as domain values: strings, booleans and numbers as BigDecimal. */
+        fun attributes(node: JsonNode): Map<String, Any> =
+            node.properties().associate { (name, value) ->
+                name to
+                    when {
+                        value.isString -> value.stringValue()
+                        value.isBoolean -> value.booleanValue()
+                        value.isNumber -> value.decimalValue()
+                        else -> error("Unexpected attribute value type")
+                    }
+            }
+    }
+}

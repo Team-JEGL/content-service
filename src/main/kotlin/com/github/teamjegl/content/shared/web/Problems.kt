@@ -2,9 +2,12 @@ package com.github.teamjegl.content.shared.web
 
 import com.github.teamjegl.content.shared.domain.ContentConflict
 import com.github.teamjegl.content.shared.domain.ContentFailure
+import com.github.teamjegl.content.shared.domain.ContentForbidden
 import com.github.teamjegl.content.shared.domain.FieldViolation
 import com.github.teamjegl.content.shared.domain.InvalidInput
+import com.github.teamjegl.content.shared.domain.PreconditionFailed
 import com.github.teamjegl.content.shared.domain.ResourceNotFound
+import com.github.teamjegl.content.shared.domain.Unprocessable
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import org.slf4j.LoggerFactory
@@ -59,7 +62,10 @@ class Problems(
         when (failure) {
             is InvalidInput -> 400
             is ResourceNotFound -> 404
+            is ContentForbidden -> 403
             is ContentConflict -> 409
+            is PreconditionFailed -> 412
+            is Unprocessable -> 422
         }
 
     fun write(

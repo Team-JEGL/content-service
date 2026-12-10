@@ -25,7 +25,15 @@ import org.springframework.security.web.access.intercept.RequestAuthorizationCon
 import java.time.Instant
 
 const val CATALOG_READ = "content.catalog:read"
+const val CATALOG_WRITE = "content.catalog:write"
 const val CATEGORY_MANAGE = "content.category:manage"
+const val REVIEW_MANAGE = "content.review:manage"
+
+/**
+ * Reads `amr` as a JSON string array only. Spring's `getClaimAsStringList` would turn a scalar `"mfa"` into a
+ * one-element list; such tokens are already rejected by the decoder's claim validation, and this check stays strict.
+ */
+fun hasMfa(jwt: Jwt): Boolean = (jwt.claims["amr"] as? List<*>)?.contains("mfa") == true
 
 @ConfigurationProperties("content.security")
 data class ContentSecurityProperties(
@@ -34,7 +42,8 @@ data class ContentSecurityProperties(
 )
 
 /**
- * Resource server rules. Reads need a user token with `content.catalog:read`. Category management is an
+ * Resource server rules. Reads need a user token with `content.catalog:read`; registering and editing content needs
+ * a user token with `content.catalog:write`. Category management is an
  * administrator action: a user token with `content.category:manage` and MFA (`amr` contains `mfa`), the same
  * rule challenge-service applies to `challenge:manage`. The role mapping for admin scopes is D-B16 (open).
  */
@@ -71,8 +80,12 @@ class ContentSecurity(
             .sessionManagement { it.sessionCreationPolicy(SessionCreationPolicy.STATELESS) }
             .authorizeHttpRequests {
                 val read = access(CATALOG_READ, admin = false)
+                val write = access(CATALOG_WRITE, admin = false)
                 val manage = access(CATEGORY_MANAGE, admin = true)
                 it.requestMatchers(HttpMethod.GET, "/api/v1/categories").access(read)
+                it.requestMatchers(HttpMethod.GET, "/api/v1/contents/*").access(read)
+                it.requestMatchers(HttpMethod.POST, "/api/v1/contents").access(write)
+                it.requestMatchers(HttpMethod.PATCH, "/api/v1/contents/*").access(write)
                 it.requestMatchers(HttpMethod.POST, "/api/v1/categories").access(manage)
                 it.requestMatchers(HttpMethod.PATCH, "/api/v1/categories/*").access(manage)
                 it.anyRequest().denyAll()
@@ -107,7 +120,7 @@ class ContentSecurity(
                     token == null -> "AUTH_FORBIDDEN"
                     token.authorities.none { it.authority == "SCOPE_$scope" } -> "AUTH_INSUFFICIENT_SCOPE"
                     !userToken(token.token) -> "AUTH_FORBIDDEN"
-                    admin && !mfa(token.token) -> "AUTH_MFA_REQUIRED"
+                    admin && !hasMfa(token.token) -> "AUTH_MFA_REQUIRED"
                     else -> null
                 }
             if (failure != null) {
@@ -120,12 +133,6 @@ class ContentSecurity(
     private fun userToken(jwt: Jwt): Boolean =
         isUuid7(jwt.subject) && jwt.subject != jwt.getClaimAsString("client_id") &&
             userClaims.all(jwt.claims::containsKey)
-
-    /**
-     * Reads `amr` as a JSON string array only. Spring's `getClaimAsStringList` would turn a scalar `"mfa"` into
-     * a one-element list; such tokens are already rejected by [wellFormedUserClaims], and this check stays strict.
-     */
-    private fun mfa(jwt: Jwt): Boolean = (jwt.claims["amr"] as? List<*>)?.contains("mfa") == true
 
     private fun validateClaims(jwt: Jwt): OAuth2TokenValidatorResult {
         val raw = SignedJWT.parse(jwt.tokenValue).payload.toJSONObject()
