@@ -1,0 +1,21 @@
+spring:
+  application:
+    name: content-service
+  kafka:
+    producer:
+      acks: all
+      key-serializer: org.apache.kafka.common.serialization.StringSerializer
+      value-serializer: org.apache.kafka.common.serialization.StringSerializer
+      properties:
+        enable.idempotence: true
+        delivery.timeout.ms: 10000
+        request.timeout.ms: 5000
+        max.block.ms: 5000
+  mvc:
+    formcontent:
+      filter:
+        enabled: false
+content:
+  security:
+    issuer: ${CONTENT_JWT_ISSUER}
+    jwk-set-uri: ${CONTENT_JWT_JWK_SET_URI:}

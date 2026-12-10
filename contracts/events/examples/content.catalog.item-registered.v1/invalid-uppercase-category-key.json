@@ -1,0 +1,26 @@
+{
+  "specversion": "1.0",
+  "id": "01a22161-fe80-7000-8000-0000000ee30c",
+  "source": "/content-service",
+  "type": "content.catalog.item-registered.v1",
+  "subject": "content/01a22161-fe80-7000-8000-00000000d001",
+  "time": "2026-11-29T13:00:00Z",
+  "datacontenttype": "application/json",
+  "dataschema": "urn:team-jegl:contracts:content-service:event:content.catalog.item-registered.v1",
+  "partitionkey": "01a22161-fe80-7000-8000-00000000d001",
+  "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+  "correlationid": "01a22161-fe80-7000-8000-0000000ee30c",
+  "data": {
+    "contentId": "01a22161-fe80-7000-8000-00000000d001",
+    "categoryKey": "SERIES",
+    "title": "예시 시리즈 시즌 1",
+    "parentId": "01a22161-fe80-7000-8000-00000000d000",
+    "visibility": "PUBLIC",
+    "reviewStatus": "PENDING",
+    "registeredBy": {
+      "type": "USER",
+      "id": "01a22161-fe80-7000-8000-00000000a001"
+    },
+    "registeredAt": "2026-11-29T13:00:00Z"
+  }
+}

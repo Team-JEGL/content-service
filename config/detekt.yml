@@ -1,0 +1,13 @@
+complexity:
+  LongParameterList:
+    functionThreshold: 7
+    constructorThreshold: 8
+  TooManyFunctions:
+    thresholdInFiles: 15
+    thresholdInClasses: 15
+style:
+  MagicNumber:
+    ignorePropertyDeclaration: true
+    ignoreLocalVariableDeclaration: true
+    ignoreNamedArgument: true
+    ignoreNumbers: ['-1', '0', '1', '2', '3', '4', '5', '7', '10', '15', '16', '20', '25', '32', '35', '48', '60', '100', '255', '400', '401', '403', '404', '405', '409', '415', '422', '500', '900', '0x7000L', '0x1000']

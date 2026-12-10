@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:team-jegl:contracts:content-service:event:content.catalog.item-registered.v1",
+  "title": "content.catalog.item-registered.v1 — 콘텐츠 등록됨",
+  "description": "콘텐츠가 등록됐다. 등록 권한과 검수 필요 여부는 Q-09(미확정)이며, reviewStatus는 그 결과(PENDING 또는 APPROVED)를 담는다. 소비자는 visibility PRIVATE 이거나 reviewStatus가 APPROVED가 아닌 콘텐츠를 다른 사용자에게 노출하지 않는다.",
+  "x-topic": "content.catalog.events",
+  "x-producer": "content-service",
+  "x-consumers": [
+    "activity-service (E2, 계획)",
+    "recommendation-service (E4, 계획)"
+  ],
+  "x-partition-key": "/data/contentId",
+  "x-pending-decision": [
+    "Q-09"
+  ],
+  "x-envelope-note": "cloudevent-envelope 1.1.0은 platform-common 변경 요청(PLATFORM_COMMON_CHANGES.md). 1.0.0은 source /social-service·/content-service를 거부한다",
+  "allOf": [
+    {
+      "$ref": "urn:team-jegl:contracts:platform-common:schema:cloudevent-envelope:1.1.0"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "content.catalog.item-registered.v1"
+    },
+    "source": {
+      "const": "/content-service"
+    },
+    "subject": {
+      "type": "string",
+      "pattern": "^content/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "dataschema": {
+      "const": "urn:team-jegl:contracts:content-service:event:content.catalog.item-registered.v1"
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    }
+  },
+  "$defs": {
+    "data": {
+      "type": "object",
+      "required": [
+        "contentId",
+        "categoryKey",
+        "title",
+        "parentId",
+        "visibility",
+        "reviewStatus",
+        "registeredBy",
+        "registeredAt"
+      ],
+      "properties": {
+        "contentId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "categoryKey": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,39}$",
+          "description": "카테고리 키(데이터로 관리, enum 아님)"
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "parentId": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/uuidV7"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "visibility": {
+          "enum": [
+            "PUBLIC",
+            "PRIVATE"
+          ]
+        },
+        "reviewStatus": {
+          "enum": [
+            "PENDING",
+            "APPROVED"
+          ]
+        },
+        "registeredBy": {
+          "$ref": "urn:team-jegl:contracts:platform-common:schema:principal-ref:1.0.0"
+        },
+        "registeredAt": {
+          "$ref": "#/$defs/instant"
+        }
+      },
+      "additionalProperties": false
+    },
+    "uuidV7": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "instant": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    }
+  }
+}

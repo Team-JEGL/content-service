@@ -1,0 +1,22 @@
+{
+  "specversion": "1.0",
+  "id": "01a22161-fe80-7000-8000-0000000ee30e",
+  "source": "/content-service",
+  "type": "content.catalog.item-rejected.v1",
+  "subject": "content/01a22161-fe80-7000-8000-00000000d001",
+  "time": "2026-11-29T15:00:00Z",
+  "datacontenttype": "application/json",
+  "dataschema": "urn:team-jegl:contracts:content-service:event:content.catalog.item-rejected.v1",
+  "partitionkey": "01a22161-fe80-7000-8000-00000000d001",
+  "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+  "correlationid": "01a22161-fe80-7000-8000-0000000ee30e",
+  "data": {
+    "contentId": "01a22161-fe80-7000-8000-00000000d001",
+    "reviewedBy": {
+      "type": "USER",
+      "id": "01a22161-fe80-7000-8000-00000000a002"
+    },
+    "reasonCode": null,
+    "rejectedAt": "2026-11-29T15:00:00Z"
+  }
+}

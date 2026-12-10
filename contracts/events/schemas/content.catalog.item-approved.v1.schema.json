@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:team-jegl:contracts:content-service:event:content.catalog.item-approved.v1",
+  "title": "content.catalog.item-approved.v1 — 콘텐츠 검수 승인",
+  "description": "검수 PENDING → APPROVED. reviewedBy는 실제 검수자. 검수 정책·권한은 Q-09·D-B16. 소비자는 visibility PRIVATE 이거나 reviewStatus가 APPROVED가 아닌 콘텐츠를 다른 사용자에게 노출하지 않는다.",
+  "x-topic": "content.catalog.events",
+  "x-producer": "content-service",
+  "x-consumers": [
+    "activity-service (E2, 계획)",
+    "recommendation-service (E4, 계획)",
+    "notification-service (계획)"
+  ],
+  "x-partition-key": "/data/contentId",
+  "x-pending-decision": [
+    "Q-09",
+    "D-B16"
+  ],
+  "x-envelope-note": "cloudevent-envelope 1.1.0은 platform-common 변경 요청(PLATFORM_COMMON_CHANGES.md). 1.0.0은 source /social-service·/content-service를 거부한다",
+  "allOf": [
+    {
+      "$ref": "urn:team-jegl:contracts:platform-common:schema:cloudevent-envelope:1.1.0"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "content.catalog.item-approved.v1"
+    },
+    "source": {
+      "const": "/content-service"
+    },
+    "subject": {
+      "type": "string",
+      "pattern": "^content/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "dataschema": {
+      "const": "urn:team-jegl:contracts:content-service:event:content.catalog.item-approved.v1"
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    }
+  },
+  "$defs": {
+    "data": {
+      "type": "object",
+      "required": [
+        "contentId",
+        "categoryKey",
+        "visibility",
+        "reviewedBy",
+        "approvedAt"
+      ],
+      "properties": {
+        "contentId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "categoryKey": {
+          "type": "string",
+          "pattern": "^[a-z][a-z0-9-]{1,39}$",
+          "description": "카테고리 키(데이터로 관리, enum 아님)"
+        },
+        "visibility": {
+          "enum": [
+            "PUBLIC",
+            "PRIVATE"
+          ]
+        },
+        "reviewedBy": {
+          "$ref": "urn:team-jegl:contracts:platform-common:schema:principal-ref:1.0.0"
+        },
+        "approvedAt": {
+          "$ref": "#/$defs/instant"
+        }
+      },
+      "additionalProperties": false
+    },
+    "uuidV7": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "instant": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    }
+  }
+}

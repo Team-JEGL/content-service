@@ -1,0 +1,1191 @@
+# content-service OpenAPI 3.1 계약 초안 — E1(e1-v0.1.0). 신규 서비스(저장소 미생성, Q-02: E1-04 착수 때 생성).
+# components 중 platform-common/openapi/common-components.yaml 과 같은 이름의 항목은 공통 원본의 복사본이다(직접 수정 금지).
+# x-schema-id 가 있는 스키마(PrincipalRef)는 platform-common common-contracts 1.0.0 사본이다(tools/check-e1.mjs 가 검사).
+# 미확정 정책(Q-09 등록 권한·검수·외부 제공자, D-B16 관리자 권한)은 값 없이 구조만 예약했다.
+openapi: 3.1.0
+info:
+  title: content-service API
+  version: 0.1.0-draft
+  description: |
+    v3 §6.4 중 E1 범위: 콘텐츠 카탈로그, 카테고리·태그, 검색, 외부 식별자, 상하위 관계, 등록·검수, 공개·비공개 설정(E1-04·E1-05).
+    좋아요·평점·순위·컬렉션·관심 콘텐츠는 E4-01 범위라 이 문서에 없다.
+    **카테고리는 데이터다.** v3 §6.4의 범위(Movie·Animation·Series·Music·Game·Book·Sport·Exercise·Education·Travel·Experience·Custom)는
+    초기 데이터로 넣고, 새 카테고리는 코드·계약 변경 없이 `POST /api/v1/categories`로 추가한다. 계약에 카테고리 enum은 없다.
+    콘텐츠는 활동의 **대상**이다. 사용자가 실제로 한 활동은 activity-service(E2)가 기록한다(v3 §6.4).
+    다른 사용자에게는 `reviewStatus=APPROVED`이고 `visibility=PUBLIC`인 콘텐츠만 보인다. 등록자 본인과 검수 권한자는 자기 범위를 모두 본다.
+jsonSchemaDialect: https://spec.openapis.org/oas/3.1/dialect/base
+servers:
+  - url: https://api.platform.invalid
+    description: 자리표시자. 외부 호출은 web-bff 경유
+security:
+  - platformOidc: []
+paths:
+  /api/v1/categories:
+    get:
+      operationId: listCategories
+      summary: 카테고리 목록
+      security:
+        - platformOidc:
+            - content.catalog:read
+      parameters:
+        - name: parentKey
+          in: query
+          description: 지정하면 그 하위 카테고리만
+          schema:
+            $ref: "#/components/schemas/CategoryKey"
+        - $ref: "#/components/parameters/PageNumber"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Offset 페이지
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/CategoryPage"
+              examples:
+                seeded:
+                  value:
+                    items:
+                      - key: movie
+                        parentKey: null
+                        names:
+                          ko-KR: 영화
+                          en-US: Movie
+                        active: true
+                        createdAt: 2026-11-29T00:00:00Z
+                        updatedAt: 2026-11-29T00:00:00Z
+                      - key: series
+                        parentKey: null
+                        names:
+                          ko-KR: 시리즈
+                        active: true
+                        createdAt: 2026-11-29T00:00:00Z
+                        updatedAt: 2026-11-29T00:00:00Z
+                    page:
+                      number: 0
+                      size: 20
+                      totalElements: 2
+                      totalPages: 1
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+    post:
+      operationId: createCategory
+      summary: 카테고리 추가 (관리자, 코드 변경 없는 확장)
+      description: 관리자 역할 매핑은 D-B16(미확정). 같은 key가 있으면 409 `CONTENT_CATEGORY_KEY_EXISTS`
+      x-pending-decision:
+        - D-B16
+      security:
+        - platformOidc:
+            - content.category:manage
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CategoryCreate"
+            examples:
+              boardGame:
+                value:
+                  key: board-game
+                  parentKey: game
+                  names:
+                    ko-KR: 보드게임
+      responses:
+        "201":
+          description: 추가된 카테고리
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Category"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/v1/categories/{categoryKey}:
+    parameters:
+      - name: categoryKey
+        in: path
+        required: true
+        schema:
+          $ref: "#/components/schemas/CategoryKey"
+    patch:
+      operationId: updateCategory
+      summary: 카테고리 이름·상위·사용 여부 변경 (관리자). key는 바꿀 수 없다
+      x-pending-decision:
+        - D-B16
+      security:
+        - platformOidc:
+            - content.category:manage
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: "#/components/schemas/CategoryPatch"
+      responses:
+        "200":
+          description: 변경된 카테고리
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Category"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/v1/tags:
+    get:
+      operationId: searchTags
+      summary: 태그 자동완성
+      description: |
+        호출자가 조회할 수 있는 콘텐츠에 붙은 태그만 후보에 넣으며 `usageCount`도 해당 콘텐츠만 센다.
+        공개·검수 상태와 등록자 본인 및 검수 권한 조건을 콘텐츠 조회와 동일하게 적용한다.
+        다른 등록자의 콘텐츠는 호출자의 검수 권한 범위에 있거나 APPROVED이면서 PUBLIC인 경우에만 집계한다.
+        태그 생성 권한·정규화(대소문자·공백) 규칙은 E1-D05(미확정)다.
+      x-pending-decision:
+        - E1-D05
+      security:
+        - platformOidc:
+            - content.catalog:read
+      parameters:
+        - name: prefix
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 50
+        - $ref: "#/components/parameters/Limit"
+      responses:
+        "200":
+          description: 사용 수 내림차순
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/TagList"
+              examples:
+                prefix:
+                  value:
+                    items:
+                      - tag: 등산
+                        usageCount: 12
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/contents:
+    post:
+      operationId: registerContent
+      summary: 콘텐츠 등록
+      description: |
+        누가 등록할 수 있는지, 등록 직후 검수가 필요한지는 **Q-09(미확정)**. 결과는 응답의 `reviewStatus`(PENDING 또는 APPROVED)로 알 수 있다.
+        `parentId`가 없거나 볼 수 없으면 400(pointer `/parentId`), 상하위 순환이면 409 `CONTENT_PARENT_CYCLE`,
+        같은 `(provider, id)` 외부 식별자가 이미 있으면 409 `CONTENT_EXTERNAL_ID_EXISTS`, 비활성 카테고리면 400.
+        `content.catalog.item-registered.v1`을 발행한다.
+      x-pending-decision:
+        - Q-09
+      security:
+        - platformOidc:
+            - content.catalog:write
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ContentCreate"
+            examples:
+              season:
+                value:
+                  categoryKey: series
+                  title: 예시 시리즈 시즌 1
+                  parentId: 01a22161-fe80-7000-8000-00000000d000
+                  tags:
+                    - 드라마
+                  releaseDate: 2026-01-15
+                  attributes:
+                    episodeCount: 12
+      responses:
+        "201":
+          description: 등록된 콘텐츠
+          headers:
+            Location:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Content"
+              examples:
+                pendingReview:
+                  value:
+                    contentId: 01a22161-fe80-7000-8000-00000000d001
+                    categoryKey: series
+                    title: 예시 시리즈 시즌 1
+                    originalTitle: null
+                    description: null
+                    parentId: 01a22161-fe80-7000-8000-00000000d000
+                    tags:
+                      - 드라마
+                    externalIds: []
+                    releaseDate: 2026-01-15
+                    attributes:
+                      episodeCount: 12
+                    visibility: PUBLIC
+                    reviewStatus: PENDING
+                    registeredBy:
+                      type: USER
+                      id: 01a22161-fe80-7000-8000-00000000a001
+                    version: 1
+                    createdAt: 2026-11-29T13:00:00Z
+                    updatedAt: 2026-11-29T13:00:00Z
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableContent"
+    get:
+      operationId: searchContents
+      summary: 콘텐츠 검색
+      description: |
+        다른 사용자의 콘텐츠는 APPROVED·PUBLIC만 나온다. `mine=true`면 내가 등록한 콘텐츠(검수·공개 상태 무관)만 나온다.
+        `query`는 제목·원제 일치 검색이다. 일치 방식과 색인은 E1-04 구현 선택(기술 검증 `pg_trgm`).
+      security:
+        - platformOidc:
+            - content.catalog:read
+      parameters:
+        - name: query
+          in: query
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+        - name: categoryKey
+          in: query
+          description: 지정한 카테고리와 그 하위 카테고리
+          schema:
+            $ref: "#/components/schemas/CategoryKey"
+        - name: tag
+          in: query
+          schema:
+            $ref: "#/components/schemas/Tag"
+        - name: parentId
+          in: query
+          schema:
+            $ref: "#/components/schemas/Uuid7"
+        - name: mine
+          in: query
+          schema:
+            type: boolean
+            default: false
+        - $ref: "#/components/parameters/PageNumber"
+        - $ref: "#/components/parameters/PageSize"
+        - name: sort
+          in: query
+          description: 허용 필드 title, releaseDate, createdAt. 기본은 일치도(query 있을 때) 또는 createdAt,desc
+          schema:
+            type: string
+            pattern: ^(title|releaseDate|createdAt),(asc|desc)$
+      responses:
+        "200":
+          description: Offset 페이지
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContentPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/contents/{contentId}:
+    parameters:
+      - name: contentId
+        in: path
+        required: true
+        schema:
+          $ref: "#/components/schemas/Uuid7"
+    get:
+      operationId: getContent
+      summary: 콘텐츠 조회
+      description: 볼 수 없는 콘텐츠(비공개·미승인, 본인·검수 권한자 아님)는 404 `CONTENT_NOT_FOUND`로 존재를 숨긴다(E1-05 "비공개 접근 차단")
+      security:
+        - platformOidc:
+            - content.catalog:read
+      responses:
+        "200":
+          description: 콘텐츠
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Content"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+    patch:
+      operationId: updateContent
+      summary: 콘텐츠 수정 (JSON Merge Patch)
+      description: |
+        수정 권한(등록자만인지, 승인 후에도 가능한지)과 수정 뒤 재검수 여부는 Q-09. `content.catalog.item-updated.v1`을 발행한다.
+        `reviewStatus`는 이 API로 바꿀 수 없다(검수 결정 API 전용).
+      x-pending-decision:
+        - Q-09
+      security:
+        - platformOidc:
+            - content.catalog:write
+      parameters:
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: "#/components/schemas/ContentPatch"
+            examples:
+              makePrivate:
+                value:
+                  visibility: PRIVATE
+      responses:
+        "200":
+          description: 수정된 콘텐츠
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Content"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+  /api/v1/contents/{contentId}/children:
+    parameters:
+      - name: contentId
+        in: path
+        required: true
+        schema:
+          $ref: "#/components/schemas/Uuid7"
+    get:
+      operationId: listContentChildren
+      summary: 하위 콘텐츠 (예 시리즈 → 시즌 → 회차)
+      security:
+        - platformOidc:
+            - content.catalog:read
+      parameters:
+        - $ref: "#/components/parameters/PageNumber"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: 요청자가 볼 수 있는 하위 콘텐츠의 Offset 페이지
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContentPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/external-content-ids/{provider}/{externalId}:
+    parameters:
+      - name: provider
+        in: path
+        required: true
+        schema:
+          $ref: "#/components/schemas/ExternalProviderKey"
+      - name: externalId
+        in: path
+        required: true
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+    get:
+      operationId: getContentByExternalId
+      summary: 외부 식별자로 콘텐츠 찾기
+      description: 초기에는 외부 식별자 저장·조회만 한다. 외부 API 호출과 제공자 목록은 Q-09(비용 가능, 미확정)
+      x-pending-decision:
+        - Q-09
+      security:
+        - platformOidc:
+            - content.catalog:read
+      responses:
+        "200":
+          description: 콘텐츠
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Content"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+  /api/v1/content-reviews:
+    get:
+      operationId: listContentReviewQueue
+      summary: 검수 대기열 (검수 권한)
+      x-pending-decision:
+        - Q-09
+        - D-B16
+      security:
+        - platformOidc:
+            - content.review:manage
+      parameters:
+        - name: status
+          in: query
+          schema:
+            $ref: "#/components/schemas/ReviewStatus"
+            default: PENDING
+        - $ref: "#/components/parameters/PageNumber"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: 오래된 순 Offset 페이지
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ContentPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/contents/{contentId}/review-decisions:
+    parameters:
+      - name: contentId
+        in: path
+        required: true
+        schema:
+          $ref: "#/components/schemas/Uuid7"
+    post:
+      operationId: decideContentReview
+      summary: 검수 결정 (PENDING → APPROVED | REJECTED)
+      description: |
+        이 초안이 정하는 전이는 PENDING → APPROVED, PENDING → REJECTED 둘뿐이다. 그 밖의 상태에서 결정하면 409 `CONTENT_REVIEW_NOT_PENDING`.
+        반려 후 재신청, 승인 후 수정 시 재검수 같은 나머지 전이는 Q-09 확정 후 추가한다.
+        승인은 `content.catalog.item-approved.v1`, 반려는 `content.catalog.item-rejected.v1`을 발행한다(reviewedBy = 실제 검수자).
+      x-pending-decision:
+        - Q-09
+        - D-B16
+      security:
+        - platformOidc:
+            - content.review:manage
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ReviewDecision"
+            examples:
+              approve:
+                value:
+                  decision: APPROVE
+                  reasonCode: null
+      responses:
+        "200":
+          description: 결정 후 콘텐츠
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Content"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableContent"
+components:
+  securitySchemes:
+    platformOidc:
+      type: openIdConnect
+      description: |
+        Bearer JWT(RS256). issuer·JWKS는 Discovery 문서로 확인한다. 아래 URL의 호스트는 자리표시자(도메인 미확정).
+        사용자 토큰과 서비스(client_credentials) 토큰 모두 이 스킴을 쓰며 요구 scope로 구분한다. AUTH_INTERFACE.md.
+      openIdConnectUrl: https://auth.platform.invalid/.well-known/openid-configuration
+  schemas:
+    Uuid7:
+      type: string
+      format: uuid
+      pattern: ^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$
+      description: 애플리케이션 생성 UUID v7, 소문자 정규형 (RFC 9562)
+    Instant:
+      type: string
+      format: date-time
+      pattern: Z$
+      description: ISO 8601 UTC 시각
+    Problem:
+      type: object
+      description: RFC 9457 Problem Details + 확장(code, traceId, errors). platform-common/schemas/problem-details.schema.json 과 동일 규칙
+      required: [type, title, status, instance, code, traceId]
+      properties:
+        type:
+          type: string
+          pattern: ^urn:team-jegl:problem:[a-z0-9]+(-[a-z0-9]+)+$
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        status:
+          type: integer
+          minimum: 400
+          maximum: 599
+        detail:
+          type: string
+          maxLength: 2000
+        instance:
+          type: string
+          pattern: ^/[^?#\s]*$
+        code:
+          type: string
+          pattern: ^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$
+        traceId:
+          type: string
+          pattern: ^[0-9a-f]{32}$
+        errors:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/FieldError'
+    FieldError:
+      type: object
+      required: [pointer, code]
+      properties:
+        pointer:
+          type: string
+          description: RFC 6901 JSON Pointer(본문) 또는 '#/query/<name>', '#/header/<name>'
+          pattern: ^(#/(query|header)/[A-Za-z0-9_-]+|(/[^/]*)*)$
+        code:
+          type: string
+          pattern: ^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$
+        detail:
+          type: string
+          maxLength: 500
+      additionalProperties: false
+    OffsetPageMetadata:
+      type: object
+      required: [number, size, totalElements, totalPages]
+      properties:
+        number:
+          type: integer
+          minimum: 0
+        size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        totalElements:
+          type: integer
+          minimum: 0
+        totalPages:
+          type: integer
+          minimum: 0
+      additionalProperties: false
+    RewardSpec:
+      description: 챌린지·레벨 등에 설정되는 선택적 보상 1건. 수량은 관리자 설정 데이터이며 계약이 정하지 않는다.
+      oneOf:
+        - type: object
+          required: [kind, amount]
+          properties:
+            kind:
+              const: EXPERIENCE
+            amount:
+              type: integer
+              minimum: 1
+          additionalProperties: false
+        - type: object
+          required: [kind, amount]
+          properties:
+            kind:
+              const: POINT
+            amount:
+              type: integer
+              minimum: 1
+          additionalProperties: false
+        - type: object
+          required: [kind, badgeId]
+          properties:
+            kind:
+              const: BADGE
+            badgeId:
+              $ref: '#/components/schemas/Uuid7'
+          additionalProperties: false
+    PrincipalRef:
+      type: object
+      required:
+        - type
+        - id
+      additionalProperties: false
+      properties:
+        type:
+          enum:
+            - USER
+            - GROUP
+            - SYSTEM
+        id:
+          type: string
+          format: uuid
+      x-schema-id: urn:team-jegl:contracts:platform-common:schema:principal-ref:1.0.0
+    CategoryKey:
+      type: string
+      description: 카테고리 키. 데이터로 관리하며 enum이 아니다
+      pattern: ^[a-z][a-z0-9-]{1,39}$
+    LocalizedNames:
+      type: object
+      description: BCP 47 언어 태그 → 표시 이름
+      minProperties: 1
+      patternProperties:
+        ^[a-z]{2,3}(-[A-Z]{2})?$:
+          type: string
+          minLength: 1
+          maxLength: 100
+      additionalProperties: false
+    Category:
+      type: object
+      required:
+        - key
+        - parentKey
+        - names
+        - active
+        - createdAt
+        - updatedAt
+      properties:
+        key:
+          $ref: "#/components/schemas/CategoryKey"
+        parentKey:
+          oneOf:
+            - $ref: "#/components/schemas/CategoryKey"
+            - type: "null"
+        names:
+          $ref: "#/components/schemas/LocalizedNames"
+        active:
+          type: boolean
+          description: false면 새 등록에 쓸 수 없다. 기존 콘텐츠는 유지한다
+        createdAt:
+          $ref: "#/components/schemas/Instant"
+        updatedAt:
+          $ref: "#/components/schemas/Instant"
+      additionalProperties: false
+    CategoryCreate:
+      type: object
+      required:
+        - key
+        - names
+      properties:
+        key:
+          $ref: "#/components/schemas/CategoryKey"
+        parentKey:
+          oneOf:
+            - $ref: "#/components/schemas/CategoryKey"
+            - type: "null"
+        names:
+          $ref: "#/components/schemas/LocalizedNames"
+      additionalProperties: false
+    CategoryPatch:
+      type: object
+      minProperties: 1
+      properties:
+        parentKey:
+          oneOf:
+            - $ref: "#/components/schemas/CategoryKey"
+            - type: "null"
+        names:
+          $ref: "#/components/schemas/LocalizedNames"
+        active:
+          type: boolean
+      additionalProperties: false
+    CategoryPage:
+      type: object
+      required:
+        - items
+        - page
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/Category"
+        page:
+          $ref: "#/components/schemas/OffsetPageMetadata"
+      additionalProperties: false
+    Tag:
+      type: string
+      description: 태그 1~50자, 앞뒤 공백·쉼표·# 없음. 정규화 규칙은 E1-D05
+      minLength: 1
+      maxLength: 50
+      pattern: ^[^\s,#]([^,#]*[^\s,#])?$
+    TagList:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items:
+            type: object
+            required:
+              - tag
+              - usageCount
+            properties:
+              tag:
+                $ref: "#/components/schemas/Tag"
+              usageCount:
+                description: 호출자가 조회할 수 있으며 이 태그가 붙은 콘텐츠 수
+                type: integer
+                minimum: 0
+            additionalProperties: false
+      additionalProperties: false
+    ExternalProviderKey:
+      type: string
+      description: 외부 제공자 키. 제공자 목록은 Q-09(미확정)
+      pattern: ^[a-z][a-z0-9-]{1,39}$
+      x-pending-decision:
+        - Q-09
+    ExternalId:
+      type: object
+      required:
+        - provider
+        - id
+      properties:
+        provider:
+          $ref: "#/components/schemas/ExternalProviderKey"
+        id:
+          type: string
+          minLength: 1
+          maxLength: 128
+      additionalProperties: false
+    ContentAttributes:
+      type: object
+      description: |
+        카테고리별 추가 속성(예 runtimeMinutes, episodeCount). 키·값만 정의하고 카테고리별 속성 목록은 데이터로 관리한다.
+        새 카테고리·속성에 계약 변경이 필요 없게 하기 위해서다.
+      maxProperties: 50
+      patternProperties:
+        ^[a-z][a-zA-Z0-9]{0,39}$:
+          type:
+            - string
+            - number
+            - boolean
+          maxLength: 500
+      additionalProperties: false
+    ContentVisibility:
+      description: PUBLIC = 승인되면 로그인 사용자 전체, PRIVATE = 등록자(와 검수 권한자)만
+      enum:
+        - PUBLIC
+        - PRIVATE
+    ReviewStatus:
+      enum:
+        - PENDING
+        - APPROVED
+        - REJECTED
+    Content:
+      type: object
+      required:
+        - contentId
+        - categoryKey
+        - title
+        - originalTitle
+        - description
+        - parentId
+        - tags
+        - externalIds
+        - releaseDate
+        - attributes
+        - visibility
+        - reviewStatus
+        - registeredBy
+        - version
+        - createdAt
+        - updatedAt
+      properties:
+        contentId:
+          $ref: "#/components/schemas/Uuid7"
+        categoryKey:
+          $ref: "#/components/schemas/CategoryKey"
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        originalTitle:
+          type:
+            - string
+            - "null"
+          maxLength: 200
+        description:
+          type:
+            - string
+            - "null"
+          maxLength: 5000
+        parentId:
+          oneOf:
+            - $ref: "#/components/schemas/Uuid7"
+            - type: "null"
+        tags:
+          type: array
+          maxItems: 20
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/Tag"
+        externalIds:
+          type: array
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/ExternalId"
+        releaseDate:
+          type:
+            - string
+            - "null"
+          format: date
+        attributes:
+          $ref: "#/components/schemas/ContentAttributes"
+        visibility:
+          $ref: "#/components/schemas/ContentVisibility"
+        reviewStatus:
+          $ref: "#/components/schemas/ReviewStatus"
+        registeredBy:
+          $ref: "#/components/schemas/PrincipalRef"
+        version:
+          type: integer
+          minimum: 1
+        createdAt:
+          $ref: "#/components/schemas/Instant"
+        updatedAt:
+          $ref: "#/components/schemas/Instant"
+      additionalProperties: false
+    ContentCreate:
+      type: object
+      required:
+        - categoryKey
+        - title
+      properties:
+        categoryKey:
+          $ref: "#/components/schemas/CategoryKey"
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        originalTitle:
+          type:
+            - string
+            - "null"
+          maxLength: 200
+        description:
+          type:
+            - string
+            - "null"
+          maxLength: 5000
+        parentId:
+          oneOf:
+            - $ref: "#/components/schemas/Uuid7"
+            - type: "null"
+        tags:
+          type: array
+          maxItems: 20
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/Tag"
+        externalIds:
+          type: array
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/ExternalId"
+        releaseDate:
+          type:
+            - string
+            - "null"
+          format: date
+        attributes:
+          $ref: "#/components/schemas/ContentAttributes"
+        visibility:
+          $ref: "#/components/schemas/ContentVisibility"
+      additionalProperties: false
+    ContentPatch:
+      type: object
+      minProperties: 1
+      properties:
+        categoryKey:
+          $ref: "#/components/schemas/CategoryKey"
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        originalTitle:
+          type:
+            - string
+            - "null"
+          maxLength: 200
+        description:
+          type:
+            - string
+            - "null"
+          maxLength: 5000
+        parentId:
+          oneOf:
+            - $ref: "#/components/schemas/Uuid7"
+            - type: "null"
+        tags:
+          type: array
+          maxItems: 20
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/Tag"
+        externalIds:
+          type: array
+          maxItems: 10
+          items:
+            $ref: "#/components/schemas/ExternalId"
+        releaseDate:
+          type:
+            - string
+            - "null"
+          format: date
+        attributes:
+          $ref: "#/components/schemas/ContentAttributes"
+        visibility:
+          $ref: "#/components/schemas/ContentVisibility"
+      additionalProperties: false
+    ContentPage:
+      type: object
+      required:
+        - items
+        - page
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/Content"
+        page:
+          $ref: "#/components/schemas/OffsetPageMetadata"
+      additionalProperties: false
+    ReviewDecision:
+      type: object
+      required:
+        - decision
+      properties:
+        decision:
+          enum:
+            - APPROVE
+            - REJECT
+        reasonCode:
+          type:
+            - string
+            - "null"
+          description: 반려 사유 키. 목록은 Q-09와 함께 결정(확정 전 null)
+          pattern: ^[A-Z][A-Z0-9_]{1,39}$
+          x-pending-decision:
+            - Q-09
+      additionalProperties: false
+  parameters:
+    PageNumber:
+      name: page
+      in: query
+      description: 0부터 시작하는 페이지 번호
+      schema:
+        type: integer
+        minimum: 0
+        default: 0
+    PageSize:
+      name: size
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    Sort:
+      name: sort
+      in: query
+      description: '<field>,<asc|desc>. 허용 필드는 엔드포인트별'
+      schema:
+        type: string
+        pattern: ^[a-zA-Z]+,(asc|desc)$
+    Cursor:
+      name: cursor
+      in: query
+      description: 이전 응답의 nextCursor (불투명 값)
+      schema:
+        type: string
+        maxLength: 512
+    Limit:
+      name: limit
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 20
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: 클라이언트 생성 UUID v7. 같은 키 재요청은 최초 결과를 재현한다
+      schema:
+        $ref: '#/components/schemas/Uuid7'
+    AcceptLanguage:
+      name: Accept-Language
+      in: header
+      schema:
+        type: string
+        default: ko-KR
+  headers:
+    WwwAuthenticate:
+      description: 'RFC 6750. 예: Bearer error="invalid_token"'
+      schema:
+        type: string
+    RetryAfter:
+      description: 재시도까지 대기 초
+      schema:
+        type: integer
+        minimum: 0
+  responses:
+    BadRequest:
+      description: 입력 검증 실패 (VALIDATION_FAILED, PAGINATION_CURSOR_INVALID 등)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            validationFailed:
+              value:
+                type: urn:team-jegl:problem:validation-failed
+                title: Validation failed
+                status: 400
+                instance: /api/v1/resources
+                code: VALIDATION_FAILED
+                traceId: 4bf92f3577b34da6a3ce929d0e0e4736
+                errors:
+                  - pointer: /name
+                    code: REQUIRED
+    Unauthorized:
+      description: 토큰 없음 또는 검증 실패 (AUTH_UNAUTHENTICATED)
+      headers:
+        WWW-Authenticate:
+          $ref: '#/components/headers/WwwAuthenticate'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+          examples:
+            invalidToken:
+              value:
+                type: urn:team-jegl:problem:auth-unauthenticated
+                title: Unauthenticated
+                status: 401
+                instance: /api/v1/resources
+                code: AUTH_UNAUTHENTICATED
+                traceId: 4bf92f3577b34da6a3ce929d0e0e4736
+    Forbidden:
+      description: scope 부족(AUTH_INSUFFICIENT_SCOPE), 권한 없음(AUTH_FORBIDDEN), MFA 필요(AUTH_MFA_REQUIRED)
+      headers:
+        WWW-Authenticate:
+          $ref: '#/components/headers/WwwAuthenticate'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFound:
+      description: 리소스 없음
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Conflict:
+      description: 상태 충돌 또는 같은 Idempotency-Key 처리 중
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    PreconditionFailed:
+      description: If-Match 불일치
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    UnprocessableContent:
+      description: 같은 Idempotency-Key에 다른 요청 (IDEMPOTENCY_KEY_MISMATCH)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    TooManyRequests:
+      description: 요청 제한 (RATE_LIMITED)
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    InternalServerError:
+      description: 내부 오류 (INTERNAL_ERROR)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    ServiceUnavailable:
+      description: 하위 의존 장애 (DEPENDENCY_UNAVAILABLE)
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
