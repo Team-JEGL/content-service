@@ -199,7 +199,8 @@ class ContentDiscoveryApiTest
                 )
             val literal =
                 created(
-                    """{"categoryKey":"movie","title":"literal percent","externalIds":[{"provider":"sample","id":"catalog%2F42"}]}""",
+                    """{"categoryKey":"movie","title":"literal percent",
+                       "externalIds":[{"provider":"sample","id":"catalog%2F42"}]}""",
                 )
             val encodedIds =
                 mapOf(
