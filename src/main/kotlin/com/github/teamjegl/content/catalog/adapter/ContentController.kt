@@ -61,11 +61,12 @@ class ContentController(
         @PathVariable contentId: String,
         @RequestBody body: JsonNode,
         @RequestHeader("Idempotency-Key", required = false) idempotencyKey: String?,
+        @RequestHeader("traceparent", required = false) traceparent: String?,
         authentication: JwtAuthenticationToken,
     ): ResponseEntity<ContentResponse> {
         val id = ContentRequests.pathId(contentId)
         val (decision, key) = ContentRequests.review(body, idempotencyKey)
-        return ok(contents.decideReview(id, decision, key, viewer(authentication)))
+        return ok(contents.decideReview(id, decision, key, context(authentication, traceparent)))
     }
 
     @PatchMapping("/{contentId}", consumes = [MERGE_PATCH])

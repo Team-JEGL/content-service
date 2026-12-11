@@ -104,7 +104,11 @@ class ContentService(
     fun get(
         id: UUID,
         viewer: Viewer,
-    ): Content = store.find(id)?.takeIf { it.visibleTo(viewer) } ?: throw notFound()
+    ): Content {
+        val content = store.find(id)?.takeIf { it.visibleTo(viewer) } ?: throw notFound()
+        val parentId = content.parentId ?: return content
+        return if (store.find(parentId)?.visibleTo(viewer) == true) content else content.copy(parentId = null)
+    }
 
     @Transactional
     fun register(
@@ -130,8 +134,9 @@ class ContentService(
         id: UUID,
         decision: ReviewStatus,
         idempotencyKey: UUID,
-        reviewer: Viewer,
+        context: WriteContext,
     ): Content {
+        val reviewer = context.viewer
         if (!reviewer.reviewer) throw ContentForbidden()
         // The decision is the only varying request field until Q-09 defines reason codes.
         val claim =
@@ -142,11 +147,21 @@ class ContentService(
         val decided = current.decideReview(decision, now())
         store.update(decided)
         store.recordResult(claim, decided)
+        val traceparent = context.traceparent
+        val decidedAt = decided.updatedAt
         val event =
             when (decided.reviewStatus) {
-                ReviewStatus.APPROVED -> CatalogEvents.approved(decided, reviewer.principal, decided.updatedAt)
-                ReviewStatus.REJECTED -> CatalogEvents.rejected(id, reviewer.principal, null, decided.updatedAt)
-                ReviewStatus.PENDING -> error("A review decision cannot leave content pending")
+                ReviewStatus.APPROVED -> {
+                    CatalogEvents.approved(decided, reviewer.principal, decidedAt, traceparent = traceparent)
+                }
+
+                ReviewStatus.REJECTED -> {
+                    CatalogEvents.rejected(id, reviewer.principal, null, decidedAt, traceparent = traceparent)
+                }
+
+                ReviewStatus.PENDING -> {
+                    error("A review decision cannot leave content pending")
+                }
             }
         outbox.append(event)
         return decided
