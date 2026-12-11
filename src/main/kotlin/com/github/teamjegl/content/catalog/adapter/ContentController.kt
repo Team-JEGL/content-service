@@ -20,6 +20,7 @@ import org.springframework.web.bind.annotation.PostMapping
 import org.springframework.web.bind.annotation.RequestBody
 import org.springframework.web.bind.annotation.RequestHeader
 import org.springframework.web.bind.annotation.RequestMapping
+import org.springframework.web.bind.annotation.RequestParam
 import org.springframework.web.bind.annotation.RestController
 import tools.jackson.databind.JsonNode
 import java.net.URI
@@ -46,6 +47,12 @@ class ContentController(
             .eTag(ETags.of(content.version))
             .body(ContentResponse.of(content))
     }
+
+    @GetMapping
+    fun search(
+        @RequestParam parameters: Map<String, String>,
+        authentication: JwtAuthenticationToken,
+    ): ContentPage = ContentPage.of(contents.search(ContentSearchRequests.parse(parameters), viewer(authentication)))
 
     @GetMapping("/{contentId}")
     fun get(
@@ -133,7 +140,7 @@ data class ContentResponse(
                 originalTitle = content.originalTitle,
                 description = content.description,
                 parentId = content.parentId?.toString(),
-                tags = emptyList(),
+                tags = content.tags,
                 externalIds = emptyList(),
                 releaseDate = content.releaseDate?.toString(),
                 attributes = content.attributes.values,

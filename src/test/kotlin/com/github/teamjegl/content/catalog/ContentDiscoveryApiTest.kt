@@ -1,0 +1,216 @@
+package com.github.teamjegl.content.catalog
+
+import com.fasterxml.jackson.databind.JsonNode
+import com.fasterxml.jackson.databind.ObjectMapper
+import com.github.teamjegl.content.MockIssuer
+import com.github.teamjegl.content.OpenApiContract
+import com.github.teamjegl.content.TestDatabase
+import com.github.teamjegl.content.shared.domain.newId
+import org.assertj.core.api.Assertions.assertThat
+import org.junit.jupiter.api.Test
+import org.springframework.beans.factory.annotation.Autowired
+import org.springframework.boot.test.context.SpringBootTest
+import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.jdbc.core.simple.JdbcClient
+import org.springframework.test.context.DynamicPropertyRegistry
+import org.springframework.test.context.DynamicPropertySource
+import java.net.URI
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpRequest.BodyPublishers
+import java.net.http.HttpResponse
+import java.time.Duration
+
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+class ContentDiscoveryApiTest
+    @Autowired
+    constructor(
+        private val db: JdbcClient,
+        @LocalServerPort private val port: Int,
+    ) {
+        private val json = ObjectMapper()
+        private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
+        private val owner = MockIssuer.user(RW)
+        private val other = MockIssuer.user(RW)
+        private val reviewer = MockIssuer.user("$RW content.review:manage", mfa = true)
+
+        @Test
+        fun `search counts only matching visible content and hides an invisible parent`() {
+            val tag = "fixture-${newId()}"
+            val subcategory = "sub-${newId()}"
+            db
+                .sql(
+                    """
+                    INSERT INTO category (id, category_key, parent_key, names, active, created_at, updated_at)
+                    VALUES (:id, :key, 'movie', '{"en-US":"Child category"}', true, now(), now())
+                    """.trimIndent(),
+                ).param("id", newId())
+                .param("key", subcategory)
+                .update()
+            val parent = created("""{"categoryKey":"movie","title":"hidden parent","tags":["$tag"]}""")
+            val child =
+                created(
+                    """
+                    {"categoryKey":"$subcategory","title":"public child","originalTitle":"Match",
+                     "tags":["$tag"],"parentId":"$parent"}
+                    """.trimIndent(),
+                )
+            val privateId =
+                created(
+                    """{"categoryKey":"movie","title":"Match","tags":["$tag"],"visibility":"PRIVATE"}""",
+                )
+            assertThat(review(child, "APPROVE").statusCode()).isEqualTo(200)
+            assertThat(review(privateId, "APPROVE").statusCode()).isEqualTo(200)
+            val path = "/api/v1/contents?tag=$tag&categoryKey=movie"
+
+            val response = call("GET", "$path&query=match&size=1&sort=title,asc", other)
+            assertThat(response.statusCode()).describedAs(response.body()).isEqualTo(200)
+            assertThat(OpenApiContract.violations("ContentPage", response.body())).isEmpty()
+            val body = json.readTree(response.body())
+            assertThat(body.at("/items/0/contentId").asText()).isEqualTo(child)
+            assertThat(body.at("/items/0/parentId").isNull).isTrue()
+            assertThat(body.at("/page/totalElements").asLong()).isEqualTo(1)
+            val relevance = json.readTree(call("GET", "$path&query=atc", other).body())
+            assertThat(relevance.at("/items/0/contentId").asText()).isEqualTo(child)
+            val guessed = json.readTree(call("GET", "$path&parentId=$parent", other).body())
+            assertThat(guessed.at("/page/totalElements").asLong()).isZero()
+            val beyond = json.readTree(call("GET", "$path&page=1&size=1", other).body())
+            assertThat(beyond.path("items").isEmpty).isTrue()
+            assertThat(beyond.at("/page/totalElements").asLong()).isEqualTo(1)
+            val own = json.readTree(call("GET", "$path&mine=true", owner).body())
+            assertThat(own.path("items").map { it.path("contentId").asText() }).containsExactlyInAnyOrder(
+                child,
+                parent,
+                privateId,
+            )
+            val reviewerSearch = json.readTree(call("GET", path, reviewer).body())
+            assertThat(reviewerSearch.at("/page/totalElements").asLong()).isEqualTo(1)
+        }
+
+        @Test
+        fun `tags are replaced and the original registration can be replayed`() {
+            val key = newId().toString()
+            val request = """{"categoryKey":"movie","title":"tag test","tags":["드라마","Drama"]}"""
+            val registered = register(request, key = key)
+            assertThat(registered.statusCode()).describedAs(registered.body()).isEqualTo(201)
+            val body = json.readTree(registered.body())
+            val id = body.path("contentId").asText()
+            assertThat(body.path("tags").map { it.asText() }).containsExactly("드라마", "Drama")
+            val cleared = patch(id, """{"tags":[]}""")
+            assertThat(cleared.statusCode()).isEqualTo(200)
+            assertThat(json.readTree(cleared.body()).path("tags").isEmpty).isTrue()
+            assertThat(events(id).last().at("/data/changedFields/0").asText()).isEqualTo("tags")
+            assertThat(json.readTree(register(request, key = key).body())).isEqualTo(body)
+        }
+
+        @Test
+        fun `patch preserves a hidden parent in storage and masks it even on a no-op`() {
+            val parent = created("""{"categoryKey":"movie","title":"parent"}""")
+            assertThat(review(parent, "APPROVE").statusCode()).isEqualTo(200)
+            val response =
+                register(
+                    """{"categoryKey":"movie","title":"child","parentId":"$parent"}""",
+                    token = other,
+                )
+            assertThat(response.statusCode()).isEqualTo(201)
+            val id = json.readTree(response.body()).path("contentId").asText()
+            assertThat(patch(parent, """{"visibility":"PRIVATE"}""").statusCode()).isEqualTo(200)
+            for (title in listOf("child", "updated child")) {
+                val patched = patch(id, """{"title":"$title"}""", token = other)
+                assertThat(patched.statusCode()).isEqualTo(200)
+                assertThat(json.readTree(patched.body()).path("parentId").isNull).isTrue()
+            }
+            assertThat(patch(parent, """{"visibility":"PUBLIC"}""").statusCode()).isEqualTo(200)
+            val visible = call("GET", "/api/v1/contents/$id", other)
+            assertThat(json.readTree(visible.body()).path("parentId").asText()).isEqualTo(parent)
+        }
+
+        private fun created(body: String): String {
+            val response = register(body)
+            assertThat(response.statusCode()).describedAs(response.body()).isEqualTo(201)
+            return json.readTree(response.body()).path("contentId").asText()
+        }
+
+        private fun register(
+            body: String,
+            token: String = owner,
+            key: String? = newId().toString(),
+        ): HttpResponse<String> {
+            val headers =
+                buildMap {
+                    put("traceparent", TRACEPARENT)
+                    if (key != null) put("Idempotency-Key", key)
+                }
+            return call("POST", "/api/v1/contents", token, body, headers = headers)
+        }
+
+        private fun patch(
+            id: String,
+            body: String,
+            token: String = owner,
+            ifMatch: String? = null,
+        ) = call(
+            "PATCH",
+            "/api/v1/contents/$id",
+            token,
+            body,
+            MERGE_PATCH,
+            ifMatch?.let { mapOf("If-Match" to it) }.orEmpty(),
+        )
+
+        private fun events(id: String): List<JsonNode> =
+            db
+                .sql("SELECT payload FROM outbox_event WHERE partition_key = ? ORDER BY sequence_number")
+                .param(id)
+                .query(String::class.java)
+                .list()
+                .map(json::readTree)
+
+        @Suppress("LongParameterList")
+        private fun call(
+            method: String,
+            path: String,
+            token: String?,
+            body: String? = null,
+            contentType: String = "application/json",
+            headers: Map<String, String> = emptyMap(),
+        ): HttpResponse<String> {
+            val request =
+                HttpRequest
+                    .newBuilder(URI.create("http://127.0.0.1:$port$path"))
+                    .timeout(Duration.ofSeconds(20))
+                    .method(method, body?.let(BodyPublishers::ofString) ?: BodyPublishers.noBody())
+            if (body != null) request.header("Content-Type", contentType)
+            if (token != null) request.header("Authorization", "Bearer $token")
+            headers.forEach(request::header)
+            return http.send(request.build(), HttpResponse.BodyHandlers.ofString())
+        }
+
+        private fun review(
+            id: String,
+            decision: String,
+            key: String? = newId().toString(),
+            token: String? = reviewer,
+            reason: String = "null",
+        ) = call(
+            "POST",
+            "/api/v1/contents/$id/review-decisions",
+            token,
+            """{"decision":"$decision","reasonCode":$reason}""",
+            headers =
+                buildMap {
+                    put("traceparent", TRACEPARENT)
+                    if (key != null) put("Idempotency-Key", key)
+                },
+        )
+
+        companion object {
+            private const val RW = "content.catalog:read content.catalog:write"
+            private const val MERGE_PATCH = "application/merge-patch+json"
+            private const val TRACEPARENT = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
+
+            @JvmStatic
+            @DynamicPropertySource
+            fun properties(registry: DynamicPropertyRegistry) = TestDatabase.register(registry)
+        }
+    }

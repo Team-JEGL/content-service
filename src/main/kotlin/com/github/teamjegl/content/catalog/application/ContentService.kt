@@ -9,12 +9,14 @@ import com.github.teamjegl.content.category.domain.CategoryKey
 import com.github.teamjegl.content.shared.domain.ContentConflict
 import com.github.teamjegl.content.shared.domain.ContentForbidden
 import com.github.teamjegl.content.shared.domain.InvalidInput
+import com.github.teamjegl.content.shared.domain.Page
 import com.github.teamjegl.content.shared.domain.PreconditionFailed
 import com.github.teamjegl.content.shared.domain.ResourceNotFound
 import com.github.teamjegl.content.shared.domain.Unprocessable
 import com.github.teamjegl.content.shared.domain.newId
 import com.github.teamjegl.content.shared.event.ContentOutbox
 import org.springframework.stereotype.Service
+import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
 import java.time.Clock
 import java.time.temporal.ChronoUnit
@@ -97,6 +99,7 @@ sealed interface Registration {
 @Service
 class ContentService(
     private val store: ContentStore,
+    private val searchStore: ContentSearchStore,
     private val outbox: ContentOutbox,
     private val clock: Clock,
 ) {
@@ -106,8 +109,37 @@ class ContentService(
         viewer: Viewer,
     ): Content {
         val content = store.find(id)?.takeIf { it.visibleTo(viewer) } ?: throw notFound()
-        val parentId = content.parentId ?: return content
-        return if (store.find(parentId)?.visibleTo(viewer) == true) content else content.copy(parentId = null)
+        return maskParents(listOf(content), viewer).single()
+    }
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    fun search(
+        filter: ContentSearch,
+        viewer: Viewer,
+    ): Page<Content> {
+        // A guessed parent ID must not reveal its association through results or page totals.
+        if (filter.parentId != null && store.find(filter.parentId)?.visibleTo(viewer) != true) {
+            return Page(emptyList(), filter.page, 0)
+        }
+        val found = searchStore.search(filter, viewer)
+        return found.copy(items = maskParents(found.items, viewer))
+    }
+
+    private fun maskParents(
+        contents: List<Content>,
+        viewer: Viewer,
+    ): List<Content> {
+        val parents = contents.mapNotNull(Content::parentId).toSet()
+        if (parents.isEmpty()) return contents
+        val visibleParents =
+            searchStore
+                .findAll(parents)
+                .filter { it.visibleTo(viewer) }
+                .map(Content::id)
+                .toSet()
+        return contents.map { item ->
+            if (item.parentId == null || item.parentId in visibleParents) item else item.copy(parentId = null)
+        }
     }
 
     @Transactional
@@ -183,10 +215,12 @@ class ContentService(
         }
         val parent = change.parentId?.value
         if (parent != null && parent != current.parentId) requireAcyclicParent(id, parent, context.viewer)
-        val update = current.update(change, now()) ?: return current
-        store.update(update.content)
-        outbox.append(CatalogEvents.updated(update.content, update.changed, traceparent = context.traceparent))
-        return update.content
+        val update = current.update(change, now())
+        if (update != null) {
+            store.update(update.content)
+            outbox.append(CatalogEvents.updated(update.content, update.changed, traceparent = context.traceparent))
+        }
+        return maskParents(listOf(update?.content ?: current), context.viewer).single()
     }
 
     private fun replay(claim: ContentWriteKey): Content? {

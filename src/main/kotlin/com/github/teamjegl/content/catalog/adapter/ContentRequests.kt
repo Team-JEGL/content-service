@@ -5,6 +5,7 @@ import com.github.teamjegl.content.catalog.domain.Assign
 import com.github.teamjegl.content.catalog.domain.ContentAttributes
 import com.github.teamjegl.content.catalog.domain.ContentChange
 import com.github.teamjegl.content.catalog.domain.ContentDraft
+import com.github.teamjegl.content.catalog.domain.ContentTag
 import com.github.teamjegl.content.catalog.domain.ContentText
 import com.github.teamjegl.content.catalog.domain.ReviewStatus
 import com.github.teamjegl.content.catalog.domain.Visibility
@@ -22,7 +23,7 @@ import java.util.UUID
 
 /**
  * Strict readers for the ContentCreate and ContentPatch schemas (additionalProperties false). Every rejected field
- * is reported with its JSON pointer. Tags and external ids belong to later units: only empty arrays are accepted.
+ * is reported with its JSON pointer. External IDs currently accept only empty arrays.
  */
 internal object ContentRequests {
     private val fields =
@@ -60,8 +61,9 @@ internal object ContentRequests {
                 releaseDate = errors.releaseDate(body)?.value,
                 attributes = ContentAttributes(errors.attributes(body).orEmpty()),
                 visibility = errors.visibility(body) ?: Visibility.PUBLIC,
+                tags = TagBody.read(body, errors).orEmpty(),
             )
-        errors.unsupportedLists(body)
+        errors.externalIds(body)
         errors.throwIfAny()
         return draft to key!!
     }
@@ -79,8 +81,9 @@ internal object ContentRequests {
                 releaseDate = errors.releaseDate(body),
                 attributes = errors.attributes(body),
                 visibility = errors.visibility(body),
+                tags = TagBody.read(body, errors),
             )
-        errors.unsupportedLists(body)
+        errors.externalIds(body)
         errors.throwIfAny()
         return change
     }
@@ -282,14 +285,11 @@ internal object ContentRequests {
             }
         }
 
-        /** Tags (Tag unit) and external ids (External ID unit) are not stored yet; an empty array is accepted. */
-        fun unsupportedLists(body: JsonNode) {
-            listOf("tags", "externalIds").forEach { name ->
-                val node = body.get(name) ?: return@forEach
-                when {
-                    !node.isArray -> fail("/$name", "TYPE")
-                    !node.isEmpty -> fail("/$name", "UNSUPPORTED")
-                }
+        fun externalIds(body: JsonNode) {
+            val node = body.get("externalIds") ?: return
+            when {
+                !node.isArray -> fail("/externalIds", "TYPE")
+                !node.isEmpty -> fail("/externalIds", "UNSUPPORTED")
             }
         }
 
@@ -314,6 +314,50 @@ internal object ContentRequests {
         ): String? {
             val violation = ContentText.violation(value, min, max) ?: return value
             return fail(pointer, violation)
+        }
+    }
+
+    private object TagBody {
+        fun read(
+            body: JsonNode,
+            errors: Errors,
+        ): List<String>? {
+            val node = body.get("tags")
+            return when {
+                node == null -> {
+                    null
+                }
+
+                !node.isArray -> {
+                    errors.fail("/tags", "TYPE")
+                }
+
+                node.size() > ContentTag.MAX_ITEMS -> {
+                    errors.fail("/tags", "LENGTH")
+                }
+
+                else -> {
+                    val seen = mutableSetOf<String>()
+                    node.mapIndexedNotNull { index, item -> tag(item, index, seen, errors) }
+                }
+            }
+        }
+
+        private fun tag(
+            item: JsonNode,
+            index: Int,
+            seen: MutableSet<String>,
+            errors: Errors,
+        ): String? {
+            val pointer = "/tags/$index"
+            if (!item.isString) return errors.fail(pointer, "TYPE")
+            val value = item.stringValue()
+            val violation = ContentTag.violation(value)
+            return when {
+                violation != null -> errors.fail(pointer, violation)
+                !seen.add(value) -> errors.fail(pointer, "DUPLICATE")
+                else -> value
+            }
         }
     }
 

@@ -1,7 +1,9 @@
 package com.github.teamjegl.content.catalog.adapter
 
+import com.github.teamjegl.content.catalog.domain.Content
 import com.github.teamjegl.content.catalog.domain.ReviewStatus
 import com.github.teamjegl.content.shared.domain.InvalidInput
+import com.github.teamjegl.content.shared.domain.Page
 import com.github.teamjegl.content.shared.domain.PageRequest
 import org.springframework.http.MediaType
 import org.springframework.web.bind.annotation.GetMapping
@@ -24,32 +26,25 @@ class ContentReviewQueueController(
             } else {
                 ReviewStatus.entries.find { it.name == status } ?: throw InvalidInput("#/query/status", "ENUM")
             }
-        val number = integer(page, "page", 0, 0..Int.MAX_VALUE)
-        val pageSize = integer(size, "size", PageRequest.DEFAULT_PAGE_SIZE, 1..PageRequest.MAX_PAGE_SIZE)
+        val number = pageInteger(page, "page", 0, 0..Int.MAX_VALUE)
+        val pageSize = pageInteger(size, "size", PageRequest.DEFAULT_PAGE_SIZE, 1..PageRequest.MAX_PAGE_SIZE)
         val result = store.reviewQueue(filter, PageRequest(number, pageSize))
-        return ContentPage(
-            result.items.map(ContentResponse::of),
-            OffsetPageMetadata(number, pageSize, result.totalElements, result.totalPages),
-        )
-    }
-
-    private fun integer(
-        raw: String?,
-        name: String,
-        default: Int,
-        range: IntRange,
-    ): Int {
-        if (raw == null) return default
-        val value = raw.toIntOrNull() ?: throw InvalidInput("#/query/$name", "TYPE")
-        if (value !in range) throw InvalidInput("#/query/$name", "RANGE")
-        return value
+        return ContentPage.of(result)
     }
 }
 
 data class ContentPage(
     val items: List<ContentResponse>,
     val page: OffsetPageMetadata,
-)
+) {
+    companion object {
+        fun of(result: Page<Content>) =
+            ContentPage(
+                result.items.map(ContentResponse::of),
+                OffsetPageMetadata(result.request.number, result.request.size, result.totalElements, result.totalPages),
+            )
+    }
+}
 
 data class OffsetPageMetadata(
     val number: Int,

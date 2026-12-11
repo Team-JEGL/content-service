@@ -1,5 +1,3 @@
-# search 패키지 (예약)
+# 콘텐츠 검색
 
-Search: 콘텐츠 검색(`searchContents`, 질의·카테고리·태그·상위·내 콘텐츠, Offset 페이지).
-
-구조는 category와 같게 `domain`, `application`, `adapter` 하위 패키지로 나눈다.
+콘텐츠 검색은 응답 가시성 규칙과 PostgreSQL 행 매핑을 공유하도록 `catalog` 패키지에 둔다.
