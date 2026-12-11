@@ -10,6 +10,7 @@ import com.github.teamjegl.content.catalog.domain.PrincipalType
 import com.github.teamjegl.content.catalog.domain.Viewer
 import com.github.teamjegl.content.shared.web.REVIEW_MANAGE
 import com.github.teamjegl.content.shared.web.hasMfa
+import jakarta.servlet.http.HttpServletRequest
 import org.springframework.http.HttpHeaders
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
@@ -66,11 +67,16 @@ class ContentController(
 
     @GetMapping("/external-content-ids")
     fun getByExternalId(
-        @RequestParam("provider", required = false) provider: String?,
-        @RequestParam("externalId", required = false) externalId: String?,
+        request: HttpServletRequest,
         authentication: JwtAuthenticationToken,
-    ): ResponseEntity<ContentResponse> =
-        ok(contents.getByExternalId(ContentRequests.ExternalIds.query(provider, externalId), viewer(authentication)))
+    ): ResponseEntity<ContentResponse> {
+        val query =
+            ContentRequests.ExternalIds.query(
+                request.getParameterValues("provider"),
+                request.getParameterValues("externalId"),
+            )
+        return ok(contents.getByExternalId(query, viewer(authentication)))
+    }
 
     @PostMapping("/contents/{contentId}/review-decisions", consumes = [MediaType.APPLICATION_JSON_VALUE])
     fun review(

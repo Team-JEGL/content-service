@@ -311,19 +311,31 @@ internal object ContentRequests {
     }
 
     internal object ExternalIds {
+        /** Each parameter must arrive exactly once; repeats would otherwise be joined with commas. */
         fun query(
-            provider: String?,
-            id: String?,
+            providers: Array<String>?,
+            ids: Array<String>?,
         ): ExternalId {
             val errors = Errors()
             val providerPointer = "#/query/provider"
             val idPointer = "#/query/externalId"
-            if (provider == null) errors.fail(providerPointer, "REQUIRED")
-            if (id == null) errors.fail(idPointer, "REQUIRED")
+            val provider = single(providers, providerPointer, errors)
+            val id = single(ids, idPointer, errors)
             val identifier = externalId(provider, id, providerPointer, idPointer, errors)
             errors.throwIfAny()
             return checkNotNull(identifier)
         }
+
+        private fun single(
+            values: Array<String>?,
+            pointer: String,
+            errors: Errors,
+        ): String? =
+            when {
+                values.isNullOrEmpty() -> errors.fail(pointer, "REQUIRED")
+                values.size > 1 -> errors.fail(pointer, "DUPLICATE")
+                else -> values.single()
+            }
 
         fun read(
             body: JsonNode,

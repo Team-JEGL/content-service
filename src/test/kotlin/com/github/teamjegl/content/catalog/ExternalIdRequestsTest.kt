@@ -29,4 +29,20 @@ class ExternalIdRequestsTest {
             "/externalIds/0/extra" to "UNKNOWN_PROPERTY",
         )
     }
+
+    @Test
+    fun `query rejects a repeated provider instead of joining the values`() {
+        val error =
+            assertThrows<InvalidInput> {
+                ContentRequests.ExternalIds.query(arrayOf("sample", "other"), arrayOf("catalog"))
+            }
+        assertThat(error.violations.map { it.pointer to it.code }).containsExactly("#/query/provider" to "DUPLICATE")
+    }
+
+    @Test
+    fun `query rejects a repeated externalId instead of joining the values`() {
+        val error =
+            assertThrows<InvalidInput> { ContentRequests.ExternalIds.query(arrayOf("sample"), arrayOf("a", "b")) }
+        assertThat(error.violations.map { it.pointer to it.code }).containsExactly("#/query/externalId" to "DUPLICATE")
+    }
 }

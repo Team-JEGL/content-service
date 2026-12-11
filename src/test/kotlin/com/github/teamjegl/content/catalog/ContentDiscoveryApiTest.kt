@@ -221,6 +221,18 @@ class ContentDiscoveryApiTest
             for (query in listOf("provider=sample", "externalId=catalog%2F42", "provider=sample&externalId=")) {
                 assertThat(call("GET", "/api/v1/external-content-ids?$query", owner).statusCode()).isEqualTo(400)
             }
+            val repeated =
+                mapOf(
+                    "provider=sample&provider=sample&externalId=catalog%2F42" to "#/query/provider",
+                    "provider=sample&externalId=catalog&externalId=42" to "#/query/externalId",
+                )
+            for ((query, pointer) in repeated) {
+                val response = call("GET", "/api/v1/external-content-ids?$query", owner)
+                assertThat(response.statusCode()).describedAs(response.body()).isEqualTo(400)
+                val errors = json.readTree(response.body()).path("errors")
+                assertThat(errors.map { it.path("pointer").asText() to it.path("code").asText() })
+                    .containsExactly(pointer to "DUPLICATE")
+            }
         }
 
         private fun externalLookup(
