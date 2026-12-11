@@ -68,6 +68,26 @@ object ContentText {
         value.codePoints().noneMatch { it == 0 || Character.getType(it) == Character.SURROGATE.toInt() }
 }
 
+/** An opaque identifier scoped to its provider. */
+data class ExternalId(
+    val provider: String,
+    val id: String,
+) {
+    init {
+        require(validProvider(provider) && idViolation(id) == null)
+    }
+
+    companion object {
+        const val MAX_ITEMS = 10
+        private const val MAX_ID_LENGTH = 128
+        private val providerPattern = Regex("^[a-z][a-z0-9-]{1,39}$")
+
+        fun validProvider(value: String): Boolean = providerPattern.matches(value)
+
+        fun idViolation(value: String): String? = ContentText.violation(value, 1, MAX_ID_LENGTH)
+    }
+}
+
 /** The contract's technical tag format. The value is stored as submitted. */
 object ContentTag {
     const val MAX_ITEMS = 20
@@ -142,6 +162,7 @@ data class ContentDraft(
     val attributes: ContentAttributes,
     val visibility: Visibility,
     val tags: List<String> = emptyList(),
+    val externalIds: List<ExternalId> = emptyList(),
 )
 
 /** A merge-patch assignment of a nullable field: `Assign(null)` clears it, a missing [Assign] leaves it alone. */
@@ -163,11 +184,22 @@ data class ContentChange(
     val attributes: Map<String, Any>? = null,
     val visibility: Visibility? = null,
     val tags: List<String>? = null,
+    val externalIds: List<ExternalId>? = null,
 ) {
     val isEmpty: Boolean
         get() =
-            listOf(categoryKey, title, originalTitle, description, parentId, releaseDate, attributes, visibility, tags)
-                .all { it == null }
+            listOf(
+                categoryKey,
+                title,
+                originalTitle,
+                description,
+                parentId,
+                releaseDate,
+                attributes,
+                visibility,
+                tags,
+                externalIds,
+            ).all { it == null }
 }
 
 data class ContentUpdate(
@@ -191,6 +223,7 @@ data class Content(
     val createdAt: Instant,
     val updatedAt: Instant,
     val tags: List<String> = emptyList(),
+    val externalIds: List<ExternalId> = emptyList(),
 ) {
     init {
         require(ContentText.violation(title, 1, ContentText.TITLE_MAX) == null) { "Invalid title" }
@@ -198,6 +231,7 @@ data class Content(
         require(description == null || ContentText.violation(description, 0, ContentText.DESCRIPTION_MAX) == null)
         require(parentId != id) { "Content cannot be its own parent" }
         require(ContentTag.validList(tags)) { "Invalid tags" }
+        require(externalIds.size <= ExternalId.MAX_ITEMS)
         require(version >= 1 && updatedAt >= createdAt)
     }
 
@@ -234,6 +268,7 @@ data class Content(
                 attributes = change.attributes?.let(attributes::merge) ?: attributes,
                 visibility = change.visibility ?: visibility,
                 tags = change.tags ?: tags,
+                externalIds = change.externalIds ?: externalIds,
             )
         val changed = ContentField.entries.filter { field -> value(field) != next.value(field) }.toSet()
         if (changed.isEmpty()) return null
@@ -258,7 +293,7 @@ data class Content(
             ContentField.DESCRIPTION -> description
             ContentField.PARENT_ID -> parentId
             ContentField.TAGS -> tags
-            ContentField.EXTERNAL_IDS -> null
+            ContentField.EXTERNAL_IDS -> externalIds
             ContentField.RELEASE_DATE -> releaseDate
             ContentField.ATTRIBUTES -> attributes
             ContentField.VISIBILITY -> visibility
@@ -282,6 +317,7 @@ data class Content(
             attributes = draft.attributes,
             visibility = draft.visibility,
             tags = draft.tags,
+            externalIds = draft.externalIds,
             reviewStatus = ReviewStatus.PENDING,
             registeredBy = registeredBy,
             version = 1,

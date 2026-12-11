@@ -110,6 +110,25 @@ class ContentWriteRulesTest
         }
 
         @Test
+        fun `concurrent registrations claiming one external id commit only one content and event`() {
+            val externalId = newId()
+            val body = """{"categoryKey":"book","title":"$externalId",
+                "externalIds":[{"provider":"sample","id":"$externalId"}]}"""
+            val responses = concurrently({ register(body, newId().toString()) }, { register(body, newId().toString()) })
+            assertThat(responses.map { it.statusCode() }.sorted()).containsExactly(201, 409)
+            assertThat(responses.single { it.statusCode() == 409 }.body()).contains("CONTENT_EXTERNAL_ID_EXISTS")
+            val winner = json.readTree(responses.single { it.statusCode() == 201 }.body()).path("contentId").asText()
+            assertThat(types(winner)).containsExactly(REGISTERED)
+            val rows =
+                db
+                    .sql("SELECT count(*) FROM content WHERE title = ?")
+                    .param(externalId.toString())
+                    .query(Long::class.java)
+                    .single()
+            assertThat(rows).isOne()
+        }
+
+        @Test
         fun `patches carrying only empty tags or external ids change nothing`() {
             val id = created("""{"categoryKey":"book","title":"빈 배열"}""")
             listOf("""{"tags":[]}""", """{"externalIds":[]}""", """{"tags":[],"externalIds":[]}""").forEach { body ->

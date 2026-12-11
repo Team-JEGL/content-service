@@ -1,6 +1,7 @@
 package com.github.teamjegl.content.catalog.application
 
 import com.github.teamjegl.content.catalog.domain.Content
+import com.github.teamjegl.content.catalog.domain.ExternalId
 import com.github.teamjegl.content.catalog.domain.Viewer
 import com.github.teamjegl.content.category.domain.CategoryKey
 import com.github.teamjegl.content.shared.domain.Page
@@ -31,6 +32,8 @@ data class ContentSort(
 }
 
 interface ContentSearchStore {
+    fun findByExternalId(externalId: ExternalId): Content?
+
     fun findAll(ids: Set<UUID>): List<Content>
 
     fun search(

@@ -1,5 +1,3 @@
-# external 패키지 (예약)
+# 외부 식별자
 
-External ID: 외부 제공자 식별자 저장·조회(`/external-content-ids`). D-V41-18에 따라 식별자만 저장하고 외부 API는 호출하지 않는다.
-
-구조는 category와 같게 `domain`, `application`, `adapter` 하위 패키지로 나눈다.
+외부 제공자 식별자는 `catalog`에서 콘텐츠 등록·수정과 함께 저장합니다. 조회 경로는 `/api/v1/external-content-ids/{provider}/{externalId}`입니다. D-V41-18에 따라 식별자만 저장하며 외부 API는 호출하지 않습니다.

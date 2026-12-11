@@ -5,11 +5,13 @@ import com.github.teamjegl.content.catalog.application.ContentWriteKey
 import com.github.teamjegl.content.catalog.application.ContentWriteOperation
 import com.github.teamjegl.content.catalog.domain.Content
 import com.github.teamjegl.content.catalog.domain.ContentAttributes
+import com.github.teamjegl.content.catalog.domain.ExternalId
 import com.github.teamjegl.content.catalog.domain.PrincipalRef
 import com.github.teamjegl.content.catalog.domain.PrincipalType
 import com.github.teamjegl.content.catalog.domain.ReviewStatus
 import com.github.teamjegl.content.catalog.domain.Visibility
 import com.github.teamjegl.content.category.domain.CategoryKey
+import com.github.teamjegl.content.shared.domain.ContentConflict
 import com.github.teamjegl.content.shared.domain.Page
 import com.github.teamjegl.content.shared.domain.PageRequest
 import org.springframework.jdbc.core.simple.JdbcClient
@@ -30,9 +32,20 @@ class JdbcContentStore(
     private val db: JdbcClient,
     private val mapper: JsonMapper,
 ) : ContentStore {
+    private val externalIds = JdbcExternalIds(db, mapper)
+
     override fun find(id: UUID): Content? = select("SELECT $COLUMNS FROM content WHERE id = ?", id)
 
-    override fun lock(id: UUID): Content? = select("SELECT $COLUMNS FROM content WHERE id = ? FOR NO KEY UPDATE", id)
+    override fun lock(id: UUID): Content? {
+        val locked =
+            db
+                .sql("SELECT id FROM content WHERE id = ? FOR NO KEY UPDATE")
+                .param(id)
+                .query(UUID::class.java)
+                .optional()
+        // A fresh statement sees identifiers committed by the previous holder of this row lock.
+        return locked.map(::find).orElse(null)
+    }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun reviewQueue(
@@ -113,9 +126,13 @@ class JdbcContentStore(
                 """.trimIndent(),
             ).bind(content)
             .update()
+        if (content.externalIds.isNotEmpty()) externalIds.replace(content, emptyList())
     }
 
-    override fun update(content: Content) {
+    override fun update(
+        content: Content,
+        previousExternalIds: List<ExternalId>,
+    ) {
         val changed =
             db
                 .sql(
@@ -129,6 +146,7 @@ class JdbcContentStore(
                 ).bind(content)
                 .update()
         check(changed == 1) { "Content row was not updated" }
+        if (previousExternalIds != content.externalIds) externalIds.replace(content, previousExternalIds)
     }
 
     override fun lockHierarchy() {
@@ -179,10 +197,11 @@ class JdbcContentStore(
             db
                 .sql(
                     """
-                    UPDATE ${key.table} k SET ${key.snapshot} = to_jsonb(c)
-                    FROM content c
-                    WHERE c.id = :content AND k.principal_id = :principal AND k.idempotency_key = :key
-                      AND k.content_id = c.id
+                    UPDATE ${key.table} k SET ${key.snapshot} = to_jsonb(content) ||
+                        jsonb_build_object('external_ids', $EXTERNAL_IDS)
+                    FROM content
+                    WHERE content.id = :content AND k.principal_id = :principal AND k.idempotency_key = :key
+                      AND k.content_id = content.id
                     """.trimIndent(),
                 ).param("content", content.id)
                 .param("principal", key.principal)
@@ -195,7 +214,7 @@ class JdbcContentStore(
         db
             .sql(
                 """
-                SELECT r.* FROM ${key.table} k
+                SELECT r.*, k.${key.snapshot}->'external_ids' AS external_ids FROM ${key.table} k
                 CROSS JOIN LATERAL jsonb_populate_record(NULL::content, k.${key.snapshot}) r
                 WHERE k.principal_id = :principal AND k.idempotency_key = :key AND k.${key.snapshot} IS NOT NULL
                 """.trimIndent(),
@@ -259,12 +278,24 @@ class JdbcContentStore(
             createdAt = row.getObject("created_at", OffsetDateTime::class.java).toInstant(),
             updatedAt = row.getObject("updated_at", OffsetDateTime::class.java).toInstant(),
             tags = (row.getArray("tags")?.array as? Array<*>)?.map { it as String }.orEmpty(),
+            externalIds =
+                row
+                    .getString("external_ids")
+                    ?.let { mapper.readTree(it).iterator().asSequence() }
+                    ?.map {
+                        ExternalId(it.get("provider").stringValue(), it.get("id").stringValue())
+                    }?.toList()
+                    .orEmpty(),
         )
 
     internal companion object {
+        private const val EXTERNAL_IDS =
+            "(SELECT coalesce(jsonb_agg(jsonb_build_object('provider', e.provider, 'id', e.external_id) " +
+                "ORDER BY e.position), '[]'::jsonb) FROM content_external_id e WHERE e.content_id = content.id)"
         const val COLUMNS =
             "id, category_key, title, original_title, description, parent_id, release_date, attributes, visibility, " +
-                "review_status, registered_by_type, registered_by_id, version, created_at, updated_at, tags"
+                "review_status, registered_by_type, registered_by_id, version, created_at, updated_at, tags, " +
+                "$EXTERNAL_IDS AS external_ids"
 
         /** Advisory lock id for content parent changes ("contents" in ASCII). */
         private const val HIERARCHY_LOCK = 0x636f6e74656e7473L
@@ -280,5 +311,71 @@ class JdbcContentStore(
                         else -> error("Unexpected attribute value type")
                     }
             }
+    }
+}
+
+private class JdbcExternalIds(
+    private val db: JdbcClient,
+    private val mapper: JsonMapper,
+) {
+    fun replace(
+        content: Content,
+        previous: List<ExternalId>,
+    ) {
+        val ids = content.externalIds
+        if (ids.toSet().size != ids.size) throw ContentConflict(EXTERNAL_ID_EXISTS)
+        val encoded = mapper.writeValueAsString(ids)
+        // Claim new keys in a consistent order before deleting or updating any existing keys.
+        val stored =
+            db
+                .sql(
+                    """
+                    INSERT INTO content_external_id (provider, external_id, content_id, position)
+                    SELECT item->>'provider', item->>'id', :content, ordinal - 1
+                    FROM jsonb_array_elements(CAST(:ids AS jsonb)) WITH ORDINALITY AS input(item, ordinal)
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM content_external_id e
+                        WHERE e.content_id = :content AND e.provider = item->>'provider' AND e.external_id = item->>'id'
+                    )
+                    ORDER BY (item->>'provider') COLLATE "C", (item->>'id') COLLATE "C"
+                    ON CONFLICT (provider, external_id) DO NOTHING
+                    """.trimIndent(),
+                ).param("content", content.id)
+                .param("ids", encoded)
+                .update()
+        if (stored != (ids.toSet() - previous.toSet()).size) throw ContentConflict(EXTERNAL_ID_EXISTS)
+        if (previous.isNotEmpty()) reconcileExternalIds(content.id, encoded)
+    }
+
+    private fun reconcileExternalIds(
+        contentId: UUID,
+        encoded: String,
+    ) {
+        db
+            .sql(
+                """
+                UPDATE content_external_id e SET position = ordinal - 1
+                FROM jsonb_array_elements(CAST(:ids AS jsonb)) WITH ORDINALITY AS input(item, ordinal)
+                WHERE e.content_id = :content AND e.provider = item->>'provider' AND e.external_id = item->>'id'
+                  AND e.position <> ordinal - 1
+                """.trimIndent(),
+            ).param("content", contentId)
+            .param("ids", encoded)
+            .update()
+        db
+            .sql(
+                """
+                DELETE FROM content_external_id e WHERE e.content_id = :content AND NOT EXISTS (
+                    SELECT 1 FROM jsonb_array_elements(CAST(:ids AS jsonb)) item
+                    WHERE e.provider = item->>'provider' AND e.external_id = item->>'id'
+                )
+                """.trimIndent(),
+            ).param("content", contentId)
+            .param("ids", encoded)
+            .update()
+    }
+
+    private companion object {
+        const val EXTERNAL_ID_EXISTS = "CONTENT_EXTERNAL_ID_EXISTS"
     }
 }

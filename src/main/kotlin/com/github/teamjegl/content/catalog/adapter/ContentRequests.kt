@@ -7,6 +7,7 @@ import com.github.teamjegl.content.catalog.domain.ContentChange
 import com.github.teamjegl.content.catalog.domain.ContentDraft
 import com.github.teamjegl.content.catalog.domain.ContentTag
 import com.github.teamjegl.content.catalog.domain.ContentText
+import com.github.teamjegl.content.catalog.domain.ExternalId
 import com.github.teamjegl.content.catalog.domain.ReviewStatus
 import com.github.teamjegl.content.catalog.domain.Visibility
 import com.github.teamjegl.content.category.domain.CategoryKey
@@ -23,7 +24,7 @@ import java.util.UUID
 
 /**
  * Strict readers for the ContentCreate and ContentPatch schemas (additionalProperties false). Every rejected field
- * is reported with its JSON pointer. External IDs currently accept only empty arrays.
+ * is reported with its JSON pointer.
  */
 internal object ContentRequests {
     private val fields =
@@ -62,8 +63,8 @@ internal object ContentRequests {
                 attributes = ContentAttributes(errors.attributes(body).orEmpty()),
                 visibility = errors.visibility(body) ?: Visibility.PUBLIC,
                 tags = TagBody.read(body, errors).orEmpty(),
+                externalIds = ExternalIds.read(body, errors).orEmpty(),
             )
-        errors.externalIds(body)
         errors.throwIfAny()
         return draft to key!!
     }
@@ -82,8 +83,8 @@ internal object ContentRequests {
                 attributes = errors.attributes(body),
                 visibility = errors.visibility(body),
                 tags = TagBody.read(body, errors),
+                externalIds = ExternalIds.read(body, errors),
             )
-        errors.externalIds(body)
         errors.throwIfAny()
         return change
     }
@@ -174,7 +175,7 @@ internal object ContentRequests {
             else -> UUID.fromString(raw)
         }
 
-    private class Errors {
+    internal class Errors {
         private val violations = mutableListOf<FieldViolation>()
 
         fun fail(
@@ -285,14 +286,6 @@ internal object ContentRequests {
             }
         }
 
-        fun externalIds(body: JsonNode) {
-            val node = body.get("externalIds") ?: return
-            when {
-                !node.isArray -> fail("/externalIds", "TYPE")
-                !node.isEmpty -> fail("/externalIds", "UNSUPPORTED")
-            }
-        }
-
         private fun <T> nullable(
             body: JsonNode,
             name: String,
@@ -314,6 +307,71 @@ internal object ContentRequests {
         ): String? {
             val violation = ContentText.violation(value, min, max) ?: return value
             return fail(pointer, violation)
+        }
+    }
+
+    internal object ExternalIds {
+        fun path(
+            provider: String,
+            id: String,
+        ): ExternalId {
+            val errors = Errors()
+            val identifier = externalId(provider, id, "#/path/provider", "#/path/externalId", errors)
+            errors.throwIfAny()
+            return checkNotNull(identifier)
+        }
+
+        fun read(
+            body: JsonNode,
+            errors: Errors,
+        ): List<ExternalId>? {
+            val node = body.get("externalIds") ?: return null
+            return when {
+                !node.isArray -> errors.fail("/externalIds", "TYPE")
+                node.size() > ExternalId.MAX_ITEMS -> errors.fail("/externalIds", "LENGTH")
+                else -> node.mapIndexedNotNull { index, item -> externalItem(index, item, errors) }
+            }
+        }
+
+        private fun externalItem(
+            index: Int,
+            node: JsonNode,
+            errors: Errors,
+        ): ExternalId? {
+            val pointer = "/externalIds/$index"
+            if (!node.isObject) return errors.fail(pointer, "TYPE")
+            node.propertyNames().filterNot { it == "provider" || it == "id" }.forEach {
+                errors.fail("$pointer/${escape(it)}", "UNKNOWN_PROPERTY")
+            }
+            val provider = requiredString(node.get("provider"), "$pointer/provider", errors)
+            val id = requiredString(node.get("id"), "$pointer/id", errors)
+            return externalId(provider, id, "$pointer/provider", "$pointer/id", errors)
+        }
+
+        private fun requiredString(
+            node: JsonNode?,
+            pointer: String,
+            errors: Errors,
+        ): String? =
+            when {
+                node == null -> errors.fail(pointer, "REQUIRED")
+                !node.isString -> errors.fail(pointer, "TYPE")
+                else -> node.stringValue()
+            }
+
+        private fun externalId(
+            provider: String?,
+            id: String?,
+            providerPointer: String,
+            idPointer: String,
+            errors: Errors,
+        ): ExternalId? {
+            val checkedProvider = provider?.takeIf(ExternalId::validProvider)
+            if (provider != null && checkedProvider == null) errors.fail(providerPointer, "PATTERN")
+            val idViolation = id?.let(ExternalId::idViolation)
+            if (idViolation != null) errors.fail(idPointer, idViolation)
+            if (checkedProvider == null || id == null || idViolation != null) return null
+            return ExternalId(checkedProvider, id)
         }
     }
 

@@ -5,6 +5,7 @@ import com.github.teamjegl.content.catalog.application.ContentSearch
 import com.github.teamjegl.content.catalog.application.ContentSearchStore
 import com.github.teamjegl.content.catalog.application.ContentSort
 import com.github.teamjegl.content.catalog.domain.Content
+import com.github.teamjegl.content.catalog.domain.ExternalId
 import com.github.teamjegl.content.catalog.domain.Viewer
 import com.github.teamjegl.content.shared.domain.Page
 import org.springframework.jdbc.core.simple.JdbcClient
@@ -22,6 +23,19 @@ class JdbcContentSearchStore(
             .param("ids", ids)
             .query { row, _ -> contentStore.map(row) }
             .list()
+
+    override fun findByExternalId(externalId: ExternalId): Content? =
+        db
+            .sql(
+                """
+                SELECT $COLUMNS FROM content
+                WHERE id = (SELECT content_id FROM content_external_id WHERE provider = :provider AND external_id = :id)
+                """.trimIndent(),
+            ).param("provider", externalId.provider)
+            .param("id", externalId.id)
+            .query { row, _ -> contentStore.map(row) }
+            .optional()
+            .orElse(null)
 
     override fun search(
         filter: ContentSearch,

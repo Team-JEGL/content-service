@@ -125,6 +125,70 @@ class ContentDiscoveryApiTest
             assertThat(json.readTree(visible.body()).path("parentId").asText()).isEqualTo(parent)
         }
 
+        @Test
+        fun `external lookup matches detail visibility and masks a hidden parent`() {
+            val parent = created("""{"categoryKey":"movie","title":"hidden parent"}""")
+            val externalId = newId()
+            val path = "/api/v1/external-content-ids/sample/$externalId"
+            val id =
+                created(
+                    """{"categoryKey":"movie","title":"child","parentId":"$parent",
+                    "externalIds":[{"provider":"sample","id":"$externalId"}]}""",
+                )
+            val hidden = call("GET", path, other)
+            val missing = call("GET", "/api/v1/external-content-ids/sample/${newId()}", other)
+            assertThat(hidden.statusCode()).isEqualTo(404)
+            assertThat(missing.statusCode()).isEqualTo(404)
+            assertThat(json.readTree(hidden.body()).path("code").asText()).isEqualTo("CONTENT_NOT_FOUND")
+            assertThat(json.readTree(hidden.body()).path("code")).isEqualTo(json.readTree(missing.body()).path("code"))
+            assertThat(call("GET", path, owner).statusCode()).isEqualTo(200)
+            assertThat(call("GET", path, reviewer).statusCode()).isEqualTo(200)
+            assertThat(call("GET", path, null).statusCode()).isEqualTo(401)
+            assertThat(call("GET", path, MockIssuer.user("content.catalog:write")).statusCode()).isEqualTo(403)
+            assertThat(call("GET", "/api/v1/external-content-ids/A/$externalId", other).statusCode()).isEqualTo(400)
+            assertThat(review(id, "APPROVE").statusCode()).isEqualTo(200)
+            val visible = call("GET", path, other)
+            assertThat(visible.statusCode()).isEqualTo(200)
+            assertThat(OpenApiContract.violations("Content", visible.body())).isEmpty()
+            val detail = call("GET", "/api/v1/contents/$id", other)
+            assertThat(json.readTree(visible.body())).isEqualTo(json.readTree(detail.body()))
+            assertThat(json.readTree(visible.body()).path("parentId").isNull).isTrue()
+            assertThat(patch(id, """{"visibility":"PRIVATE"}""").statusCode()).isEqualTo(200)
+            assertThat(call("GET", path, other).statusCode()).isEqualTo(404)
+        }
+
+        @Test
+        fun `external identifier replacements are atomic and registration snapshots retain original ids`() {
+            val first = newId()
+            val second = newId()
+            val firstValue = """{"provider":"sample","id":"$first"}"""
+            val secondValue = """{"provider":"sample","id":"$second"}"""
+            val key = newId().toString()
+            val request = """{"categoryKey":"movie","title":"first","externalIds":[$firstValue]}"""
+            val registration = register(request, key = key)
+            assertThat(registration.statusCode()).describedAs(registration.body()).isEqualTo(201)
+            val original = json.readTree(registration.body())
+            val id = original.path("contentId").asText()
+            val duplicate = register(request, token = other)
+            assertThat(duplicate.statusCode()).isEqualTo(409)
+            assertThat(duplicate.body()).contains("CONTENT_EXTERNAL_ID_EXISTS")
+            val otherId = created("""{"categoryKey":"movie","title":"second","externalIds":[$secondValue]}""")
+            val rejected = patch(id, """{"title":"changed","externalIds":[$secondValue]}""")
+            assertThat(rejected.statusCode()).isEqualTo(409)
+            assertThat(rejected.body()).contains("CONTENT_EXTERNAL_ID_EXISTS")
+            assertThat(events(id)).hasSize(1)
+            val firstPath = "/api/v1/external-content-ids/sample/$first"
+            assertThat(json.readTree(call("GET", firstPath, owner).body())).isEqualTo(original)
+            assertThat(patch(otherId, """{"externalIds":[]}""").statusCode()).isEqualTo(200)
+            val replacement = patch(id, """{"externalIds":[$secondValue]}""")
+            assertThat(replacement.statusCode()).isEqualTo(200)
+            assertThat(replacement.headers().firstValue("ETag")).hasValue("\"2\"")
+            assertThat(events(id).last().at("/data/changedFields/0").asText()).isEqualTo("externalIds")
+            assertThat(call("GET", firstPath, owner).statusCode()).isEqualTo(404)
+            assertThat(call("GET", "/api/v1/external-content-ids/sample/$second", owner).statusCode()).isEqualTo(200)
+            assertThat(json.readTree(register(request, key = key).body())).isEqualTo(original)
+        }
+
         private fun created(body: String): String {
             val response = register(body)
             assertThat(response.statusCode()).describedAs(response.body()).isEqualTo(201)
