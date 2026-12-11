@@ -9,8 +9,12 @@ import com.github.teamjegl.content.catalog.domain.PrincipalType
 import com.github.teamjegl.content.catalog.domain.ReviewStatus
 import com.github.teamjegl.content.catalog.domain.Visibility
 import com.github.teamjegl.content.category.domain.CategoryKey
+import com.github.teamjegl.content.shared.domain.Page
+import com.github.teamjegl.content.shared.domain.PageRequest
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Repository
+import org.springframework.transaction.annotation.Isolation
+import org.springframework.transaction.annotation.Transactional
 import tools.jackson.databind.JsonNode
 import tools.jackson.databind.json.JsonMapper
 import java.sql.ResultSet
@@ -27,6 +31,33 @@ class JdbcContentStore(
     override fun find(id: UUID): Content? = select("SELECT $COLUMNS FROM content WHERE id = ?", id)
 
     override fun lock(id: UUID): Content? = select("SELECT $COLUMNS FROM content WHERE id = ? FOR NO KEY UPDATE", id)
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    fun reviewQueue(
+        status: ReviewStatus,
+        request: PageRequest,
+    ): Page<Content> {
+        val total =
+            db
+                .sql("SELECT count(*) FROM content WHERE review_status = :status")
+                .param("status", status.name)
+                .query(Long::class.java)
+                .single()
+        val items =
+            db
+                .sql(
+                    """
+                    SELECT $COLUMNS FROM content WHERE review_status = :status
+                    ORDER BY created_at ASC, id ASC
+                    LIMIT :limit OFFSET :offset
+                    """.trimIndent(),
+                ).param("status", status.name)
+                .param("limit", request.size)
+                .param("offset", request.offset)
+                .query { row, _ -> map(row) }
+                .list()
+        return Page(items, request, total)
+    }
 
     private fun select(
         sql: String,
