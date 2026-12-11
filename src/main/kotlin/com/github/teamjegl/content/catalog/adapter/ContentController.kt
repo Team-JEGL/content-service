@@ -64,13 +64,13 @@ class ContentController(
         return ok(content)
     }
 
-    @GetMapping("/external-content-ids/{provider}/{externalId}")
+    @GetMapping("/external-content-ids")
     fun getByExternalId(
-        @PathVariable provider: String,
-        @PathVariable externalId: String,
+        @RequestParam("provider", required = false) provider: String?,
+        @RequestParam("externalId", required = false) externalId: String?,
         authentication: JwtAuthenticationToken,
     ): ResponseEntity<ContentResponse> =
-        ok(contents.getByExternalId(ContentRequests.ExternalIds.path(provider, externalId), viewer(authentication)))
+        ok(contents.getByExternalId(ContentRequests.ExternalIds.query(provider, externalId), viewer(authentication)))
 
     @PostMapping("/contents/{contentId}/review-decisions", consumes = [MediaType.APPLICATION_JSON_VALUE])
     fun review(

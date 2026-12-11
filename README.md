@@ -46,11 +46,11 @@ Java 25와 Docker가 있는 환경에서 `./gradlew build`를 실행합니다. `
 | --- | --- |
 | `POST /api/v1/contents` (`Idempotency-Key` 필수) | 사용자 토큰과 `content.catalog:write` |
 | `GET /api/v1/contents`, `GET /api/v1/tags` | 사용자 토큰과 `content.catalog:read` |
-| `GET /api/v1/contents/{contentId}`, `GET /api/v1/external-content-ids/{provider}/{externalId}` | 사용자 토큰과 `content.catalog:read` |
+| `GET /api/v1/contents/{contentId}`, `GET /api/v1/external-content-ids?provider=…&externalId=…` | 사용자 토큰과 `content.catalog:read` |
 | `PATCH /api/v1/contents/{contentId}` (`application/merge-patch+json`, `If-Match` 선택) | 사용자 토큰과 `content.catalog:write` |
 
 - 등록 직후 `reviewStatus`는 `PENDING`입니다(D-V41-18: 사용자 등록 → 관리자 검수 → 공개). 검수 API와 대기열은 E1-05에서 구현합니다. `visibility` 기본값은 `PUBLIC`입니다.
-- 조회 범위: 등록자 본인과 검수 권한자(`content.review:manage` scope와 MFA)는 모두 볼 수 있습니다. 다른 사용자는 `APPROVED`이면서 `PUBLIC`인 콘텐츠만 볼 수 있습니다. 볼 수 없거나 없는 콘텐츠는 두 상세 조회 경로 모두 404 `CONTENT_NOT_FOUND`입니다. 형식이 잘못된 콘텐츠 UUID는 404이고 잘못된 외부 ID 경로 파라미터는 400입니다.
+- 조회 범위: 등록자 본인과 검수 권한자(`content.review:manage` scope와 MFA)는 모두 볼 수 있습니다. 다른 사용자는 `APPROVED`이면서 `PUBLIC`인 콘텐츠만 볼 수 있습니다. 볼 수 없거나 없는 콘텐츠는 두 상세 조회 경로 모두 404 `CONTENT_NOT_FOUND`입니다. 형식이 잘못된 콘텐츠 UUID는 404이고 잘못된 외부 ID 쿼리 파라미터는 400입니다.
 - 수정은 등록자만 할 수 있습니다(Q-09 미확정 부분의 잠정 구현). 볼 수 있지만 남의 콘텐츠이면 403 `AUTH_FORBIDDEN`입니다. 수정해도 검수 상태는 바뀌지 않습니다. `reviewStatus`는 본문에 넣을 수 없습니다(400 `UNKNOWN_PROPERTY`).
 - 실제로 바뀐 필드가 있을 때만 `version`을 1 올리고 `item-updated.v1`을 발행합니다. ETag는 `"<version>"`입니다. `If-Match`가 다르면 412 `PRECONDITION_FAILED`, `*`이면 통과합니다.
 - 카테고리는 `category_key` 외래 키로 연결합니다. 등록하거나 카테고리를 바꿀 때 없는 카테고리는 400 `NOT_FOUND`, 비활성 카테고리는 400 `INACTIVE`(`/categoryKey`)입니다. 카테고리 행을 `FOR SHARE`로 읽으므로 같은 시점의 비활성화와 직렬화됩니다. 이미 등록된 콘텐츠는 카테고리가 비활성이 되어도 그대로 남습니다.

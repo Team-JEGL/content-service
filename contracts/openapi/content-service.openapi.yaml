@@ -431,15 +431,15 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-  /api/v1/external-content-ids/{provider}/{externalId}:
+  /api/v1/external-content-ids:
     parameters:
       - name: provider
-        in: path
+        in: query
         required: true
         schema:
           $ref: "#/components/schemas/ExternalProviderKey"
       - name: externalId
-        in: path
+        in: query
         required: true
         schema:
           type: string

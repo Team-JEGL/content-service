@@ -90,7 +90,7 @@ class ContentSecurity(
                         "/api/v1/contents",
                         "/api/v1/contents/*",
                         "/api/v1/tags",
-                        "/api/v1/external-content-ids/*/*",
+                        "/api/v1/external-content-ids",
                     ).access(read)
                 it.requestMatchers(HttpMethod.POST, "/api/v1/contents").access(write)
                 it.requestMatchers(HttpMethod.PATCH, "/api/v1/contents/*").access(write)

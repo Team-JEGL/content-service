@@ -311,12 +311,16 @@ internal object ContentRequests {
     }
 
     internal object ExternalIds {
-        fun path(
-            provider: String,
-            id: String,
+        fun query(
+            provider: String?,
+            id: String?,
         ): ExternalId {
             val errors = Errors()
-            val identifier = externalId(provider, id, "#/path/provider", "#/path/externalId", errors)
+            val providerPointer = "#/query/provider"
+            val idPointer = "#/query/externalId"
+            if (provider == null) errors.fail(providerPointer, "REQUIRED")
+            if (id == null) errors.fail(idPointer, "REQUIRED")
+            val identifier = externalId(provider, id, providerPointer, idPointer, errors)
             errors.throwIfAny()
             return checkNotNull(identifier)
         }
