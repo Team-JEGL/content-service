@@ -68,6 +68,21 @@ object ContentText {
         value.codePoints().noneMatch { it == 0 || Character.getType(it) == Character.SURROGATE.toInt() }
 }
 
+/** The contract's technical tag format. The value is stored as submitted. */
+object ContentTag {
+    const val MAX_ITEMS = 20
+    private const val MAX_LENGTH = 50
+    private val pattern = Regex("""^[^\s\p{Z}\uFEFF,#]([^,#]*[^\s\p{Z}\uFEFF,#])?$""")
+
+    fun violation(value: String): String? {
+        val textViolation = ContentText.violation(value, 1, MAX_LENGTH)
+        return textViolation ?: if (pattern.matches(value)) null else "PATTERN"
+    }
+
+    fun validList(tags: List<String>): Boolean =
+        tags.size <= MAX_ITEMS && tags.toSet().size == tags.size && tags.all { violation(it) == null }
+}
+
 /**
  * Category specific attributes: a flat map of string (≤ 500 code points), number or boolean values. Numbers are
  * kept as [BigDecimal] without trailing zeros, so `12` and `12.0` are the same value.
@@ -126,6 +141,7 @@ data class ContentDraft(
     val releaseDate: LocalDate?,
     val attributes: ContentAttributes,
     val visibility: Visibility,
+    val tags: List<String> = emptyList(),
 )
 
 /** A merge-patch assignment of a nullable field: `Assign(null)` clears it, a missing [Assign] leaves it alone. */
@@ -146,10 +162,11 @@ data class ContentChange(
     val releaseDate: Assign<LocalDate?>? = null,
     val attributes: Map<String, Any>? = null,
     val visibility: Visibility? = null,
+    val tags: List<String>? = null,
 ) {
     val isEmpty: Boolean
         get() =
-            listOf(categoryKey, title, originalTitle, description, parentId, releaseDate, attributes, visibility)
+            listOf(categoryKey, title, originalTitle, description, parentId, releaseDate, attributes, visibility, tags)
                 .all { it == null }
 }
 
@@ -173,12 +190,14 @@ data class Content(
     val version: Int,
     val createdAt: Instant,
     val updatedAt: Instant,
+    val tags: List<String> = emptyList(),
 ) {
     init {
         require(ContentText.violation(title, 1, ContentText.TITLE_MAX) == null) { "Invalid title" }
         require(originalTitle == null || ContentText.violation(originalTitle, 0, ContentText.TITLE_MAX) == null)
         require(description == null || ContentText.violation(description, 0, ContentText.DESCRIPTION_MAX) == null)
         require(parentId != id) { "Content cannot be its own parent" }
+        require(ContentTag.validList(tags)) { "Invalid tags" }
         require(version >= 1 && updatedAt >= createdAt)
     }
 
@@ -197,14 +216,12 @@ data class Content(
     }
 
     /**
-     * Applies [change]; returns null when no field actually changes (including a change that only carried empty
-     * tags or external ids), so no new version or event is produced.
+     * Applies [change]; returns null when no field actually changes, so no new version or event is produced.
      */
     fun update(
         change: ContentChange,
         now: Instant,
     ): ContentUpdate? {
-        // An empty change (for example only empty tags) copies every field, so it reports nothing as changed.
         change.attributes?.let(::requireMergeable)
         val next =
             copy(
@@ -216,6 +233,7 @@ data class Content(
                 releaseDate = change.releaseDate.or(releaseDate),
                 attributes = change.attributes?.let(attributes::merge) ?: attributes,
                 visibility = change.visibility ?: visibility,
+                tags = change.tags ?: tags,
             )
         val changed = ContentField.entries.filter { field -> value(field) != next.value(field) }.toSet()
         if (changed.isEmpty()) return null
@@ -239,7 +257,8 @@ data class Content(
             ContentField.ORIGINAL_TITLE -> originalTitle
             ContentField.DESCRIPTION -> description
             ContentField.PARENT_ID -> parentId
-            ContentField.TAGS, ContentField.EXTERNAL_IDS -> null
+            ContentField.TAGS -> tags
+            ContentField.EXTERNAL_IDS -> null
             ContentField.RELEASE_DATE -> releaseDate
             ContentField.ATTRIBUTES -> attributes
             ContentField.VISIBILITY -> visibility
@@ -262,6 +281,7 @@ data class Content(
             releaseDate = draft.releaseDate,
             attributes = draft.attributes,
             visibility = draft.visibility,
+            tags = draft.tags,
             reviewStatus = ReviewStatus.PENDING,
             registeredBy = registeredBy,
             version = 1,

@@ -45,6 +45,7 @@ Java 25와 Docker가 있는 환경에서 `./gradlew build`를 실행합니다. `
 | API | 호출 권한 |
 | --- | --- |
 | `POST /api/v1/contents` (`Idempotency-Key` 필수) | 사용자 토큰과 `content.catalog:write` |
+| `GET /api/v1/contents`, `GET /api/v1/tags` | 사용자 토큰과 `content.catalog:read` |
 | `GET /api/v1/contents/{contentId}` | 사용자 토큰과 `content.catalog:read` |
 | `PATCH /api/v1/contents/{contentId}` (`application/merge-patch+json`, `If-Match` 선택) | 사용자 토큰과 `content.catalog:write` |
 
@@ -56,7 +57,9 @@ Java 25와 Docker가 있는 환경에서 `./gradlew build`를 실행합니다. `
 - 상위 콘텐츠(`parentId`)가 없거나 호출자가 볼 수 없으면 400 `NOT_FOUND`(`/parentId`)입니다. 상위를 바꿀 때는 advisory lock으로 직렬화하고, 새 상위에서 조상 방향으로 올라가며 순환을 검사합니다. 순환이 생기면 409 `CONTENT_PARENT_CYCLE`입니다.
 - 잠금 순서는 항상 계층 advisory lock(본문에 `parentId`가 있을 때) → 콘텐츠 행(`FOR NO KEY UPDATE`) → outbox key lock입니다. 행 잠금을 먼저 잡으면 서로를 상위로 지정하는 두 이동이 외래 키 검사에서 교착됩니다. `FOR NO KEY UPDATE`는 다른 행의 외래 키 검사(`FOR KEY SHARE`)를 막지 않습니다.
 - `Idempotency-Key`는 UUID v7이며 호출자별로 따로 관리합니다. 같은 키와 같은 본문(멤버 순서 무관)으로 다시 요청하면 최초 201 응답(본문, `Location`, ETag)을 그대로 재현합니다. 최초 등록 결과를 키와 함께 저장하므로 그 뒤에 수정되어도 같은 응답이며, 등록 이벤트를 다시 내지 않습니다. 본문이 다르면 422 `IDEMPOTENCY_KEY_MISMATCH`입니다. 동시에 들어온 재시도는 첫 요청의 트랜잭션이 끝날 때까지 기다립니다.
-- 태그와 외부 식별자는 각각 Tag 단위와 External ID 단위에서 구현합니다. 지금은 빈 배열만 받고, 응답에서도 항상 빈 배열입니다. 값이 있으면 400 `UNSUPPORTED`입니다. 빈 배열만 담은 PATCH는 아무것도 바꾸지 않으므로 200이며 version과 이벤트도 그대로입니다.
+- 태그는 등록·수정 시 입력 순서와 표기를 유지합니다. PATCH의 `tags` 배열은 기존 배열을 대체하며 빈 배열은 태그를 모두 제거합니다. 외부 식별자는 빈 배열만 지원합니다.
+- 검색은 내 콘텐츠와 승인된 공개 콘텐츠를 조회하며, `mine=true`이면 내 콘텐츠만 조회합니다. 제목·원제는 대소문자를 구분하지 않고 부분 일치하며, 기본 관련도는 완전 일치, 접두 일치, 부분 일치 순입니다. 태그 자동완성은 호출자가 조회 가능한 콘텐츠의 태그만 표기 그대로 접두 일치시키고 사용 수 내림차순으로 반환합니다.
+- 상세 조회·수정·검색 응답은 호출자가 볼 수 없는 상위 콘텐츠의 `parentId`를 `null`로 반환합니다.
 - `attributes`는 RFC 7396에 따라 키별로 추가하거나 교체합니다. 계약 스키마가 null 값을 허용하지 않으므로 키를 삭제할 수는 없습니다. 숫자는 정규화하여 비교하므로 `12`와 `12.0`은 같은 값입니다. 병합 결과가 50개를 넘으면 400 `MAX_PROPERTIES`(`/attributes`)이고 아무것도 바뀌지 않습니다.
 
 ## 이벤트와 Outbox
@@ -83,8 +86,9 @@ Java 25와 Docker가 있는 환경에서 `./gradlew build`를 실행합니다. `
 | 패키지 | 상태 |
 | --- | --- |
 | `category` | 구현 |
-| `catalog` | 구현(등록·조회·수정, 이벤트 생성 경계) |
-| `tag`, `search`, `external` | 예약(각 폴더의 README). Tag·Search·External ID 단위에서 구현 |
+| `catalog` | 구현(등록·조회·수정·검색, 이벤트 생성 경계) |
+| `tag` | 구현(태그 자동완성) |
+| `external` | 예약(외부 식별자) |
 | `shared.domain` | 실패 유형, 페이지, UUID v7 |
 | `shared.event` | CloudEvent 생성, outbox, Kafka 릴레이 |
 | `shared.web` | JWT 검증·권한, RFC 9457 Problem 응답 |

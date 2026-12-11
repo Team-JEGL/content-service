@@ -13,6 +13,7 @@ import com.github.teamjegl.content.category.domain.CategoryKey
 import com.github.teamjegl.content.shared.domain.Page
 import com.github.teamjegl.content.shared.domain.PageRequest
 import org.springframework.jdbc.core.simple.JdbcClient
+import org.springframework.jdbc.support.SqlArrayValue
 import org.springframework.stereotype.Repository
 import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
@@ -105,10 +106,10 @@ class JdbcContentStore(
                 """
                 INSERT INTO content (id, category_key, title, original_title, description, parent_id, release_date,
                     attributes, visibility, review_status, registered_by_type, registered_by_id, version,
-                    created_at, updated_at)
+                    created_at, updated_at, tags)
                 VALUES (:id, :category, :title, :originalTitle, :description, :parent, :releaseDate,
                     CAST(:attributes AS jsonb), :visibility, :reviewStatus, :registrantType, :registrantId, :version,
-                    :createdAt, :updatedAt)
+                    :createdAt, :updatedAt, :tags)
                 """.trimIndent(),
             ).bind(content)
             .update()
@@ -122,7 +123,7 @@ class JdbcContentStore(
                     UPDATE content SET category_key = :category, title = :title, original_title = :originalTitle,
                         description = :description, parent_id = :parent, release_date = :releaseDate,
                         attributes = CAST(:attributes AS jsonb), visibility = :visibility,
-                        review_status = :reviewStatus, version = :version, updated_at = :updatedAt
+                        review_status = :reviewStatus, version = :version, updated_at = :updatedAt, tags = :tags
                     WHERE id = :id AND version = :version - 1
                     """.trimIndent(),
                 ).bind(content)
@@ -218,6 +219,7 @@ class JdbcContentStore(
                 ContentWriteOperation.REVIEW -> "decided"
             }
 
+    @Suppress("SpreadOperator")
     private fun JdbcClient.StatementSpec.bind(content: Content) =
         param("id", content.id)
             .param("category", content.categoryKey.value)
@@ -234,8 +236,9 @@ class JdbcContentStore(
             .param("version", content.version)
             .param("createdAt", content.createdAt.atOffset(ZoneOffset.UTC))
             .param("updatedAt", content.updatedAt.atOffset(ZoneOffset.UTC))
+            .param("tags", SqlArrayValue("text", *content.tags.toTypedArray()))
 
-    private fun map(row: ResultSet) =
+    internal fun map(row: ResultSet) =
         Content(
             id = row.getObject("id", UUID::class.java),
             categoryKey = CategoryKey(row.getString("category_key")),
@@ -255,18 +258,19 @@ class JdbcContentStore(
             version = row.getInt("version"),
             createdAt = row.getObject("created_at", OffsetDateTime::class.java).toInstant(),
             updatedAt = row.getObject("updated_at", OffsetDateTime::class.java).toInstant(),
+            tags = (row.getArray("tags")?.array as? Array<*>)?.map { it as String }.orEmpty(),
         )
 
-    private companion object {
+    internal companion object {
         const val COLUMNS =
             "id, category_key, title, original_title, description, parent_id, release_date, attributes, visibility, " +
-                "review_status, registered_by_type, registered_by_id, version, created_at, updated_at"
+                "review_status, registered_by_type, registered_by_id, version, created_at, updated_at, tags"
 
         /** Advisory lock id for content parent changes ("contents" in ASCII). */
-        const val HIERARCHY_LOCK = 0x636f6e74656e7473L
+        private const val HIERARCHY_LOCK = 0x636f6e74656e7473L
 
         /** Attribute values as domain values: strings, booleans and numbers as BigDecimal. */
-        fun attributes(node: JsonNode): Map<String, Any> =
+        private fun attributes(node: JsonNode): Map<String, Any> =
             node.properties().associate { (name, value) ->
                 name to
                     when {
