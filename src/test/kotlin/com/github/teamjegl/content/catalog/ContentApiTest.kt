@@ -419,6 +419,56 @@ class ContentApiTest
         }
 
         @Test
+        fun `concurrent retries with one Idempotency-Key replay the first review`() {
+            val id = created(VALID)
+            val key = newId().toString()
+            val ready = CountDownLatch(2)
+            val start = CountDownLatch(1)
+            val executor = Executors.newFixedThreadPool(2)
+            try {
+                val attempts =
+                    List(2) {
+                        executor.submit<HttpResponse<String>> {
+                            ready.countDown()
+                            start.await()
+                            review(id, "APPROVE", key)
+                        }
+                    }
+                assertThat(ready.await(20, TimeUnit.SECONDS)).isTrue()
+                start.countDown()
+                val (first, retry) = attempts.map { it.get(20, TimeUnit.SECONDS) }
+                assertThat(first.statusCode()).describedAs(first.body()).isEqualTo(200)
+                assertThat(retry.statusCode()).describedAs(retry.body()).isEqualTo(200)
+                assertThat(json.readTree(first.body()).path("reviewStatus").asText()).isEqualTo("APPROVED")
+                assertThat(retry.body()).isEqualTo(first.body())
+                assertThat(first.headers().firstValue("ETag")).hasValue("\"2\"")
+                assertThat(retry.headers().firstValue("ETag")).isEqualTo(first.headers().firstValue("ETag"))
+                assertThat(events(id).map { it.path("type").asText() }).containsExactly(REGISTERED, APPROVED)
+            } finally {
+                executor.shutdownNow()
+            }
+        }
+
+        @Test
+        fun `a service token with review scope cannot change review state`() {
+            val id = created(VALID)
+            val path = "/api/v1/contents/$id"
+            val before = call("GET", path, owner)
+            assertThat(before.statusCode()).isEqualTo(200)
+            val pending = json.readTree(before.body())
+            assertThat(pending.path("reviewStatus").asText()).isEqualTo("PENDING")
+
+            val service = MockIssuer.service("web-bff", "content.review:manage")
+            assertProblem(review(id, "APPROVE", token = service), 403, "AUTH_FORBIDDEN")
+
+            val after = call("GET", path, owner)
+            assertThat(after.statusCode()).isEqualTo(200)
+            assertThat(json.readTree(after.body())).isEqualTo(pending)
+            assertThat(after.headers().firstValue("ETag")).isEqualTo(before.headers().firstValue("ETag"))
+            assertThat(events(id).map { it.path("type").asText() }).containsExactly(REGISTERED)
+        }
+
+        @Test
         fun `concurrent conflicting review decisions emit exactly one event`() {
             val id = created(VALID)
             val start = CountDownLatch(1)
