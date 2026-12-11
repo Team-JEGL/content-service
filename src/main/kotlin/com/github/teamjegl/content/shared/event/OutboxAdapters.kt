@@ -59,14 +59,20 @@ class JdbcContentOutbox(
 }
 
 /**
- * Relays outbox rows to Kafka at least once, in sequence order per partition key.
+ * Relays outbox rows to Kafka at least once; per partition key the first publication of each event is in
+ * sequence order.
  *
  * One autocommit statement claims the oldest unpublished row of each key (a lease: claim token plus expiry)
  * and releases every row lock before anything is sent, so no transaction or lock is held while waiting for
  * the broker. A row is published only after the broker acknowledged it and only while this relay's token
- * still owns it; a lost lease or a failed completion leaves the row to be claimed again and re-sent with the
- * same CloudEvent id (consumers deduplicate by id). A failed send backs the row off exponentially and blocks
- * only later rows of the same key; other keys keep flowing.
+ * still owns an unexpired lease; a lost lease or a failed completion leaves the row to be claimed again and
+ * re-sent with the same CloudEvent id. A failed send backs the row off exponentially and blocks only later
+ * rows of the same key; other keys keep flowing.
+ *
+ * A relay whose lease was taken over may still hand an already prepared record to the broker, so the same
+ * CloudEvent can arrive again later, even after its successor (E1, E2, E1). That is a late duplicate, not a new
+ * order: consumers deduplicate by event id and apply only increasing entity versions. Kafka transactional
+ * fencing is deliberately not used.
  */
 @Component
 @ConditionalOnProperty("content.kafka.enabled", havingValue = "true", matchIfMissing = true)
@@ -176,7 +182,8 @@ class ContentOutboxRelay(
         }
     }
 
-    // A late completion of a relay whose lease was taken over matches no row and is ignored.
+    // Completion needs the claim token and an unexpired lease (as in social-service): a relay that outlived its
+    // lease records nothing, and the row is claimed and sent again with the same CloudEvent id.
     private fun complete(
         row: ClaimedRow,
         token: UUID,
@@ -187,6 +194,7 @@ class ContentOutboxRelay(
                 UPDATE outbox_event
                 SET published_at = clock_timestamp(), claim_token = NULL, claim_expires_at = NULL
                 WHERE id = :id AND claim_token = :token AND published_at IS NULL
+                      AND claim_expires_at > clock_timestamp()
                 """.trimIndent(),
             ).param("id", row.id)
             .param("token", token)
@@ -208,6 +216,7 @@ class ContentOutboxRelay(
                         claim_token = NULL,
                         claim_expires_at = NULL
                     WHERE id = :id AND claim_token = :token AND published_at IS NULL
+                      AND claim_expires_at > clock_timestamp()
                     RETURNING next_attempt_at
                     """.trimIndent(),
                 ).param("id", row.id)

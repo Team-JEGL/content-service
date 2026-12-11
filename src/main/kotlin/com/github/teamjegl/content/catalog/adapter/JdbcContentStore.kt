@@ -26,7 +26,7 @@ class JdbcContentStore(
 ) : ContentStore {
     override fun find(id: UUID): Content? = select("SELECT $COLUMNS FROM content WHERE id = ?", id)
 
-    override fun lock(id: UUID): Content? = select("SELECT $COLUMNS FROM content WHERE id = ? FOR UPDATE", id)
+    override fun lock(id: UUID): Content? = select("SELECT $COLUMNS FROM content WHERE id = ? FOR NO KEY UPDATE", id)
 
     private fun select(
         sql: String,
@@ -137,6 +137,40 @@ class JdbcContentStore(
                 )
             }.single()
     }
+
+    override fun recordRegistration(
+        key: RegistrationKey,
+        content: Content,
+    ) {
+        val recorded =
+            db
+                .sql(
+                    """
+                    UPDATE content_registration_key k SET registered = to_jsonb(c)
+                    FROM content c
+                    WHERE c.id = :content AND k.principal_id = :principal AND k.idempotency_key = :key
+                      AND k.content_id = c.id
+                    """.trimIndent(),
+                ).param("content", content.id)
+                .param("principal", key.principal)
+                .param("key", key.key)
+                .update()
+        check(recorded == 1) { "Registration result was not recorded" }
+    }
+
+    override fun registration(key: RegistrationKey): Content? =
+        db
+            .sql(
+                """
+                SELECT r.* FROM content_registration_key k
+                CROSS JOIN LATERAL jsonb_populate_record(NULL::content, k.registered) r
+                WHERE k.principal_id = :principal AND k.idempotency_key = :key AND k.registered IS NOT NULL
+                """.trimIndent(),
+            ).param("principal", key.principal)
+            .param("key", key.key)
+            .query { row, _ -> map(row) }
+            .optional()
+            .orElse(null)
 
     private fun JdbcClient.StatementSpec.bind(content: Content) =
         param("id", content.id)

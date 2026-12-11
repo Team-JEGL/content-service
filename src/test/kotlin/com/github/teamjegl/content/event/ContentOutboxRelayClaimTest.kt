@@ -293,6 +293,103 @@ class ContentOutboxRelayClaimTest {
         assertThat(unpublished()).isZero()
     }
 
+    /**
+     * Delivery contract: per key the *first* publication order is guaranteed; after a lease takeover an already
+     * published event may arrive again, late, with the same CloudEvent id (at-least-once). Consumers deduplicate
+     * by id and check that the entity version only increases. Two producers share one partition log here.
+     */
+    @Test
+    fun `a taken-over lease can add a late duplicate but never a new reordering`() {
+        val key = newId()
+        val e1 = append(key)
+        val e2 = append(key)
+        val partition = mutableListOf<String>()
+        val producerB =
+            relay { record ->
+                partition += record.value()
+                acknowledged()
+            }
+        var completedByB: String? = null
+        val producerA =
+            relay { record ->
+                // A stalled before submitting E1; its lease expired and B took over, publishing E1 and then E2.
+                expireLease(e1)
+                producerB.publish()
+                producerB.publish()
+                completedByB = publishedAt(e1)
+                partition += record.value()
+                acknowledged()
+            }
+
+        producerA.publish()
+
+        assertThat(partition.map(::eventId)).containsExactly(e1, e2, e1)
+        assertThat(partition[2]).isEqualTo(partition[0])
+        assertThat(publishedAt(e1)).isEqualTo(completedByB)
+        val seen = mutableSetOf<UUID>()
+        val firstPublications = partition.map(::eventId).filter(seen::add)
+        assertThat(firstPublications).containsExactly(e1, e2)
+        assertThat(unpublished()).isZero()
+    }
+
+    @Test
+    fun `a completion after the lease expired is not recorded and the event is sent again`() {
+        val head = append()
+        val payloads = mutableListOf<String>()
+        val slowWorker =
+            relay { record ->
+                payloads += record.value()
+                expireLease(head)
+                acknowledged()
+            }
+        slowWorker.publish()
+        assertThat(published(head)).isFalse()
+
+        val failingAfterExpiry =
+            relay { record ->
+                payloads += record.value()
+                expireLease(head)
+                failed("late failure")
+            }
+        failingAfterExpiry.publish()
+        // The expired owner cannot set a backoff either; the row is claimable again at once.
+
+        relay { record ->
+            payloads += record.value()
+            acknowledged()
+        }.publish()
+        assertThat(published(head)).isTrue()
+        assertThat(payloads).hasSize(3)
+        assertThat(payloads.distinct()).hasSize(1)
+    }
+
+    @Test
+    fun `two relays claiming at the same time never send the same head twice`() {
+        val keys = (1..12).map { newId() }
+        keys.forEach { append(it) }
+        val sent = java.util.concurrent.ConcurrentLinkedQueue<UUID>()
+        val start = CountDownLatch(1)
+        val executor = Executors.newFixedThreadPool(2)
+        try {
+            val workers =
+                (1..2).map {
+                    executor.submit {
+                        start.await()
+                        relay { record ->
+                            sent += eventId(record)
+                            acknowledged()
+                        }.publish()
+                    }
+                }
+            start.countDown()
+            workers.forEach { it.get(30, TimeUnit.SECONDS) }
+        } finally {
+            executor.shutdownNow()
+        }
+        assertThat(sent).hasSize(12).doesNotHaveDuplicates()
+        assertThat(unpublished()).isZero()
+    }
+
     @Test
     fun `re-sends the same CloudEvent when completion fails after the broker acknowledged`(output: CapturedOutput) {
         val head = append()
@@ -452,6 +549,13 @@ class ContentOutboxRelayClaimTest {
                 """.trimIndent(),
             ).param("id", id)
             .query(Double::class.java)
+            .single()
+
+    private fun publishedAt(id: UUID): String? =
+        db
+            .sql("SELECT published_at::text FROM outbox_event WHERE id = :id")
+            .param("id", id)
+            .query { row, _ -> row.getString(1) }
             .single()
 
     private fun published(id: UUID): Boolean =

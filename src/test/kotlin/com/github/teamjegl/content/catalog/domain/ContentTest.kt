@@ -78,7 +78,7 @@ class ContentTest {
                 parentId = Assign(content.parentId),
             )
         assertThat(content.update(same, later)).isNull()
-        assertThrows<IllegalArgumentException> { content.update(ContentChange(), later) }
+        assertThat(content.update(ContentChange(), later)).isNull()
     }
 
     @Test

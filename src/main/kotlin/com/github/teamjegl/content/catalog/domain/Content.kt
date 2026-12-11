@@ -1,6 +1,8 @@
 package com.github.teamjegl.content.catalog.domain
 
 import com.github.teamjegl.content.category.domain.CategoryKey
+import com.github.teamjegl.content.shared.domain.FieldViolation
+import com.github.teamjegl.content.shared.domain.InvalidInput
 import java.math.BigDecimal
 import java.time.Instant
 import java.time.LocalDate
@@ -184,12 +186,16 @@ data class Content(
         viewer.reviewer || viewer.principal == registeredBy ||
             (reviewStatus == ReviewStatus.APPROVED && visibility == Visibility.PUBLIC)
 
-    /** Applies [change]; returns null when no field actually changes, so no new version or event is produced. */
+    /**
+     * Applies [change]; returns null when no field actually changes (including a change that only carried empty
+     * tags or external ids), so no new version or event is produced.
+     */
     fun update(
         change: ContentChange,
         now: Instant,
     ): ContentUpdate? {
-        require(!change.isEmpty) { "Empty content change" }
+        // An empty change (for example only empty tags) copies every field, so it reports nothing as changed.
+        change.attributes?.let(::requireMergeable)
         val next =
             copy(
                 categoryKey = change.categoryKey ?: categoryKey,
@@ -205,6 +211,16 @@ data class Content(
         if (changed.isEmpty()) return null
         return ContentUpdate(next.copy(version = version + 1, updatedAt = now), changed)
     }
+
+    /** Attribute changes are checked alone by the request reader; the merged result must fit the limit too. */
+    private fun requireMergeable(changes: Map<String, Any>) {
+        val violations = ContentAttributes.violations(attributes.values + changes)
+        if (violations.isNotEmpty()) {
+            throw InvalidInput(violations.map { (name, code) -> FieldViolation(pointer(name), code) })
+        }
+    }
+
+    private fun pointer(name: String) = if (name.isEmpty()) "/attributes" else "/attributes/$name"
 
     private fun value(field: ContentField): Any? =
         when (field) {

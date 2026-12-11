@@ -25,11 +25,13 @@ CREATE INDEX content_registrant_idx ON content (registered_by_id, created_at);
 
 -- Idempotency-Key of POST /api/v1/contents, scoped to the calling principal. The row is claimed in the registration
 -- transaction, so a concurrent retry with the same key waits for the first attempt and then replays its result.
+-- `registered` is the content row as first registered (to_jsonb), so a retry reproduces the first 201 response.
 CREATE TABLE content_registration_key (
     principal_id UUID NOT NULL,
     idempotency_key UUID NOT NULL,
     request_hash TEXT NOT NULL,
     content_id UUID NOT NULL REFERENCES content (id) DEFERRABLE INITIALLY DEFERRED,
+    registered JSONB,
     created_at TIMESTAMPTZ NOT NULL,
     PRIMARY KEY (principal_id, idempotency_key)
 );

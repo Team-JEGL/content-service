@@ -22,7 +22,10 @@ import java.util.UUID
 interface ContentStore {
     fun find(id: UUID): Content?
 
-    /** Reads the row with `FOR UPDATE`: writes to one content item (and their outbox appends) run one at a time. */
+    /**
+     * Reads the row with `FOR NO KEY UPDATE`: writes to one content item (and their outbox appends) run one at a
+     * time, while foreign key checks of other rows that reference it (`FOR KEY SHARE`) do not wait for them.
+     */
     fun lock(id: UUID): Content?
 
     /**
@@ -49,6 +52,15 @@ interface ContentStore {
      * a concurrent claim of the same key waits until the first transaction ends.
      */
     fun claimKey(key: RegistrationKey): RegistrationKey?
+
+    /** Keeps [content] as the first registration result of [key], so a retry reproduces it unchanged. */
+    fun recordRegistration(
+        key: RegistrationKey,
+        content: Content,
+    )
+
+    /** The registration result kept for [key]. */
+    fun registration(key: RegistrationKey): Content?
 }
 
 /** One Idempotency-Key of a registrant and the request it was first used with. */
@@ -101,12 +113,13 @@ class ContentService(
         val claim = RegistrationKey(registrant.id, idempotencyKey, requestHash, newId())
         store.claimKey(claim)?.let { previous ->
             if (previous.requestHash != requestHash) throw Unprocessable("IDEMPOTENCY_KEY_MISMATCH")
-            return Registration.Replayed(checkNotNull(store.find(previous.contentId)))
+            return Registration.Replayed(checkNotNull(store.registration(previous)))
         }
         requireUsableCategory(draft.categoryKey)
         draft.parentId?.let { requireVisibleParent(it, context.viewer) }
         val content = Content.register(claim.contentId, draft, registrant, now())
         store.insert(content)
+        store.recordRegistration(claim, content)
         outbox.append(CatalogEvents.registered(content, traceparent = context.traceparent))
         return Registration.Created(content)
     }
@@ -118,6 +131,9 @@ class ContentService(
         ifMatch: String?,
         context: WriteContext,
     ): Content {
+        // Lock order: the hierarchy lock before any row lock. Taking it after the row lock deadlocked two opposite
+        // moves, because each move's foreign key check waits for the row the other one holds.
+        if (change.parentId != null) store.lockHierarchy()
         val current = editable(id, ifMatch, context.viewer)
         if (change.categoryKey != null && change.categoryKey != current.categoryKey) {
             requireUsableCategory(change.categoryKey)
@@ -153,7 +169,6 @@ class ContentService(
         parent: UUID,
         viewer: Viewer,
     ) {
-        store.lockHierarchy()
         requireVisibleParent(parent, viewer)
         if (parent == id || store.lineageReaches(parent, id)) throw ContentConflict(PARENT_CYCLE)
     }

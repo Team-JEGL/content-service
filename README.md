@@ -34,7 +34,7 @@ Java 25와 Docker가 있는 환경에서 `./gradlew build`를 실행합니다. `
   - 비활성화와 새 연결은 같은 계층 lock으로 직렬화합니다. 새 연결이 먼저 커밋되면 기존 연결로 남고, 나중이면 `INACTIVE`로 거부됩니다.
 - PATCH는 RFC 7396 병합입니다. `names`는 언어별로 추가·교체하며 삭제할 수 없습니다(계약 스키마가 null 이름을 허용하지 않음). `parentKey: null`은 최상위로 옮깁니다. key는 바꿀 수 없습니다.
 - 이름 길이는 JSON Schema `maxLength`와 같이 Unicode 코드 포인트로 셉니다(1~100). PostgreSQL JSONB에 저장할 수 없는 U+0000과 짝 없는 서로게이트는 400(`CHARACTER`)으로 거부합니다.
-- 계층 변경은 트랜잭션 advisory lock으로 직렬화하여 동시 이동으로 순환이 생기지 않게 합니다. 순환 검사는 새 상위에서 조상 방향으로 올라가며, 옮기려는 카테고리에 닿으면 바로 멈춥니다(재귀 CTE, `CYCLE`로 방문 집합 관리). 이 lock 규약은 애플리케이션 경로에만 적용되므로 DB에 직접 쓰는 작업은 같은 lock을 잡아야 합니다.
+- 계층 변경은 트랜잭션 advisory lock으로 직렬화하여 동시 이동으로 순환이 생기지 않게 합니다. 순환 검사는 새 상위에서 조상 방향으로 올라가며, 옮기려는 카테고리에 닿으면 바로 멈춥니다. 재귀 CTE의 `UNION`이 반복된 행을 버리므로, DB에 직접 써서 생긴 순환에서도 끝나며 비용은 조상 수에 비례합니다. 이 lock 규약은 애플리케이션 경로에만 적용되므로 DB에 직접 쓰는 작업은 같은 lock을 잡아야 합니다.
 - **계층 깊이 상한은 두지 않습니다.** 카테고리는 MFA 관리자만 바꾸는 소량의 데이터이고, 순환 검사는 조상 하나당 기본 키 조회 한 번입니다. 깊이 10,000 체인의 전체 조회를 `CategoryPersistenceTest`가 측정합니다. 계약에도 깊이 제한이나 그에 해당하는 오류 코드가 없습니다.
 - 관리 scope의 역할 매핑은 D-B16(미확정)입니다. 지금은 scope, 사용자 토큰, MFA만 검사합니다.
 - 사용자 클레임은 원본 JWT에서 형태를 검증합니다. `roles`·`amr`는 비어 있지 않은 문자열 배열, `sid`는 비어 있지 않은 문자열, `auth_time`은 양의 정수여야 하며, 다르면 토큰을 401(`invalid_token`)로 거부합니다. MFA는 `amr` 배열에 `mfa`가 있을 때만 인정합니다.
@@ -54,9 +54,10 @@ Java 25와 Docker가 있는 환경에서 `./gradlew build`를 실행합니다. `
 - 실제로 바뀐 필드가 있을 때만 `version`을 1 올리고 `item-updated.v1`을 발행합니다. ETag는 `"<version>"`입니다. `If-Match`가 다르면 412 `PRECONDITION_FAILED`, `*`이면 통과합니다.
 - 카테고리는 `category_key` 외래 키로 연결합니다. 등록하거나 카테고리를 바꿀 때 없는 카테고리는 400 `NOT_FOUND`, 비활성 카테고리는 400 `INACTIVE`(`/categoryKey`)입니다. 카테고리 행을 `FOR SHARE`로 읽으므로 같은 시점의 비활성화와 직렬화됩니다. 이미 등록된 콘텐츠는 카테고리가 비활성이 되어도 그대로 남습니다.
 - 상위 콘텐츠(`parentId`)가 없거나 호출자가 볼 수 없으면 400 `NOT_FOUND`(`/parentId`)입니다. 상위를 바꿀 때는 advisory lock으로 직렬화하고, 새 상위에서 조상 방향으로 올라가며 순환을 검사합니다. 순환이 생기면 409 `CONTENT_PARENT_CYCLE`입니다.
-- `Idempotency-Key`는 UUID v7이며 호출자별로 따로 관리합니다. 같은 키와 같은 본문(멤버 순서 무관)으로 다시 요청하면 처음 등록된 콘텐츠를 201로 돌려주고, 본문이 다르면 422 `IDEMPOTENCY_KEY_MISMATCH`입니다. 동시에 들어온 재시도는 첫 요청의 트랜잭션이 끝날 때까지 기다립니다.
-- 태그와 외부 식별자는 각각 Tag 단위와 External ID 단위에서 구현합니다. 지금은 빈 배열만 받고, 응답에서도 항상 빈 배열입니다. 값이 있으면 400 `UNSUPPORTED`입니다.
-- `attributes`는 RFC 7396에 따라 키별로 추가하거나 교체합니다. 계약 스키마가 null 값을 허용하지 않으므로 키를 삭제할 수는 없습니다. 숫자는 정규화하여 비교하므로 `12`와 `12.0`은 같은 값입니다.
+- 잠금 순서는 항상 계층 advisory lock(본문에 `parentId`가 있을 때) → 콘텐츠 행(`FOR NO KEY UPDATE`) → outbox key lock입니다. 행 잠금을 먼저 잡으면 서로를 상위로 지정하는 두 이동이 외래 키 검사에서 교착됩니다. `FOR NO KEY UPDATE`는 다른 행의 외래 키 검사(`FOR KEY SHARE`)를 막지 않습니다.
+- `Idempotency-Key`는 UUID v7이며 호출자별로 따로 관리합니다. 같은 키와 같은 본문(멤버 순서 무관)으로 다시 요청하면 최초 201 응답(본문, `Location`, ETag)을 그대로 재현합니다. 최초 등록 결과를 키와 함께 저장하므로 그 뒤에 수정되어도 같은 응답이며, 등록 이벤트를 다시 내지 않습니다. 본문이 다르면 422 `IDEMPOTENCY_KEY_MISMATCH`입니다. 동시에 들어온 재시도는 첫 요청의 트랜잭션이 끝날 때까지 기다립니다.
+- 태그와 외부 식별자는 각각 Tag 단위와 External ID 단위에서 구현합니다. 지금은 빈 배열만 받고, 응답에서도 항상 빈 배열입니다. 값이 있으면 400 `UNSUPPORTED`입니다. 빈 배열만 담은 PATCH는 아무것도 바꾸지 않으므로 200이며 version과 이벤트도 그대로입니다.
+- `attributes`는 RFC 7396에 따라 키별로 추가하거나 교체합니다. 계약 스키마가 null 값을 허용하지 않으므로 키를 삭제할 수는 없습니다. 숫자는 정규화하여 비교하므로 `12`와 `12.0`은 같은 값입니다. 병합 결과가 50개를 넘으면 400 `MAX_PROPERTIES`(`/attributes`)이고 아무것도 바뀌지 않습니다.
 
 ## 이벤트와 Outbox
 
@@ -68,7 +69,12 @@ Java 25와 Docker가 있는 환경에서 `./gradlew build`를 실행합니다. `
 - 같은 key의 순서는 두 단계로 지킵니다. 첫째, 같은 콘텐츠에 대한 쓰기는 행 잠금(`FOR UPDATE`)으로 직렬화합니다. 둘째, `append`는 key별 트랜잭션 advisory lock을 잡습니다. 따라서 같은 key에서 뒤 sequence가 앞 sequence보다 먼저 커밋되지 않습니다. 한 트랜잭션은 key 하나에만 append합니다. 여러 key를 서로 다른 순서로 append하면 advisory lock 데드락이 생길 수 있습니다.
 - `ContentOutboxRelay`는 key마다 가장 오래된 미발행 행만 autocommit 문장 하나로 claim합니다(2분 리스, `FOR UPDATE SKIP LOCKED`). Kafka 응답을 기다리는 동안에는 트랜잭션이나 행 잠금을 잡지 않습니다. record key는 `partitionkey`, 헤더는 `content-type: application/cloudevents+json`입니다. 폴링 간격은 `content.kafka.relay-delay-ms`(기본 250)입니다.
 - 실패 격리: 전송에 실패하거나 시간이 초과된 행은 1초부터 두 배씩, 최대 5분까지 `next_attempt_at`으로 미뤄집니다. 이때 같은 key의 뒤 행만 막히고 다른 key는 계속 발행됩니다(WARN 로그에 id, key, attempts를 남김). 막힌 key는 `SELECT partition_key, id, attempts, next_attempt_at FROM outbox_event WHERE published_at IS NULL AND attempts > 0 ORDER BY sequence_number`로 확인합니다.
-- 재전송: ACK를 받은 뒤 완료 기록에 실패하거나 리스를 잃으면, 리스가 만료된 뒤 같은 CloudEvent ID로 다시 보냅니다(at-least-once). 소비자는 ID로 중복을 막고, `item-updated`의 순서는 `version`으로 판단합니다. 리스를 넘겨받은 뒤 도착한 옛 소유자의 완료 기록은 claim token이 맞지 않아 무시됩니다.
+- 재전송: ACK를 받은 뒤 완료 기록에 실패하거나 리스를 잃으면, 리스가 만료된 뒤 같은 CloudEvent ID로 다시 보냅니다(at-least-once). 완료와 실패 기록은 claim token이 맞고 리스가 아직 유효할 때만 반영됩니다(social-service와 같은 조건).
+- **전달 보장 범위**
+  - 같은 key 안에서 각 이벤트의 **최초 발행 순서**는 sequence 순서입니다.
+  - 리스를 넘겨받은 뒤에는, 옛 소유자가 이미 준비한 레코드가 늦게 브로커에 들어갈 수 있습니다. 그러면 이미 발행된 이벤트가 같은 CloudEvent ID로 다음 이벤트보다 뒤에 다시 올 수 있습니다(E1 → E2 → E1). 이것은 늦은 중복이며 새로운 순서 역전은 아닙니다.
+  - 소비자는 이벤트 ID로 중복을 제거하고, 엔터티 `version`이 단조 증가하는지 확인해야 합니다.
+  - Kafka 트랜잭션 fencing은 쓰지 않습니다. `ContentOutboxRelayClaimTest`가 두 producer로 이 경계를 고정합니다.
 
 ## 패키지
 
