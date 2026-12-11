@@ -366,6 +366,25 @@ class ContentApiTest
         }
 
         @Test
+        fun `an approved public child hides a parent the caller cannot see`() {
+            val parent = created("""{"categoryKey":"movie","title":"parent","visibility":"PRIVATE"}""")
+            val child = created("""{"categoryKey":"movie","title":"child","parentId":"$parent"}""")
+            assertThat(review(child, "APPROVE").statusCode()).isEqualTo(200)
+
+            val path = "/api/v1/contents/$child"
+            val hidden = call("GET", path, other)
+            assertThat(hidden.statusCode()).isEqualTo(200)
+            assertThat(OpenApiContract.violations("Content", hidden.body())).isEmpty()
+            assertThat(json.readTree(hidden.body()).path("parentId").isNull).isTrue()
+            assertThat(json.readTree(call("GET", path, owner).body()).path("parentId").asText()).isEqualTo(parent)
+
+            assertThat(review(parent, "APPROVE").statusCode()).isEqualTo(200)
+            assertThat(json.readTree(call("GET", path, other).body()).path("parentId").isNull).isTrue()
+            assertThat(patch(parent, """{"visibility":"PUBLIC"}""").statusCode()).isEqualTo(200)
+            assertThat(json.readTree(call("GET", path, other).body()).path("parentId").asText()).isEqualTo(parent)
+        }
+
+        @Test
         fun `approval publishes public content and replays the first review response`() {
             val id = created(VALID)
             val key = newId().toString()
@@ -378,6 +397,7 @@ class ContentApiTest
             assertThat(call("GET", "/api/v1/contents/$id", other).statusCode()).isEqualTo(200)
             val event = events(id).last()
             assertThat(ContentEventContract.violations(APPROVED, event)).isEmpty()
+            assertThat(event.path("traceparent").asText()).isEqualTo(TRACEPARENT)
             val actor = event.path("data").path("reviewedBy")
             assertThat(actor.path("id").asText()).isEqualTo(reviewerId.toString())
             val approvedAt = event.path("data").path("approvedAt").asText()
@@ -402,6 +422,7 @@ class ContentApiTest
             assertProblem(review(id, "APPROVE"), 409, "CONTENT_REVIEW_NOT_PENDING")
             val event = events(id).last()
             assertThat(ContentEventContract.violations(REJECTED, event)).isEmpty()
+            assertThat(event.path("traceparent").asText()).isEqualTo(TRACEPARENT)
             assertThat(event.path("data").path("reasonCode").isNull).isTrue()
         }
 
@@ -500,7 +521,11 @@ class ContentApiTest
             "/api/v1/contents/$id/review-decisions",
             token,
             """{"decision":"$decision","reasonCode":$reason}""",
-            headers = key?.let { mapOf("Idempotency-Key" to it) }.orEmpty(),
+            headers =
+                buildMap {
+                    put("traceparent", TRACEPARENT)
+                    if (key != null) put("Idempotency-Key", key)
+                },
         )
 
         private fun created(body: String): String {
