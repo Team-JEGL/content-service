@@ -6,6 +6,7 @@ import com.github.teamjegl.content.catalog.domain.ContentAttributes
 import com.github.teamjegl.content.catalog.domain.ContentChange
 import com.github.teamjegl.content.catalog.domain.ContentDraft
 import com.github.teamjegl.content.catalog.domain.ContentText
+import com.github.teamjegl.content.catalog.domain.ReviewStatus
 import com.github.teamjegl.content.catalog.domain.Visibility
 import com.github.teamjegl.content.category.domain.CategoryKey
 import com.github.teamjegl.content.shared.domain.FieldViolation
@@ -37,6 +38,7 @@ internal object ContentRequests {
             "attributes",
             "visibility",
         )
+    private val reviewFields = setOf("decision", "reasonCode")
     private val date = Regex("^[0-9]{4}-[0-9]{2}-[0-9]{2}$")
 
     fun create(
@@ -44,12 +46,7 @@ internal object ContentRequests {
         idempotencyKey: String?,
     ): Pair<ContentDraft, UUID> {
         val errors = Errors()
-        val key =
-            when {
-                idempotencyKey == null -> errors.fail(IDEMPOTENCY_POINTER, "REQUIRED")
-                !isUuid7(idempotencyKey) -> errors.fail(IDEMPOTENCY_POINTER, "PATTERN")
-                else -> UUID.fromString(idempotencyKey)
-            }
+        val key = parseKey(idempotencyKey, errors)
         errors.document(body, requireMembers = false)
         val category = errors.categoryKey(body.get("categoryKey"), required = true)
         val title = errors.title(body.get("title"), required = true)
@@ -86,6 +83,28 @@ internal object ContentRequests {
         errors.unsupportedLists(body)
         errors.throwIfAny()
         return change
+    }
+
+    fun review(
+        body: JsonNode,
+        idempotencyKey: String?,
+    ): Pair<ReviewStatus, UUID> {
+        val errors = Errors()
+        val key = parseKey(idempotencyKey, errors)
+        errors.document(body, requireMembers = false, allowed = reviewFields)
+        val decision = body.get("decision")
+        val status =
+            when {
+                decision == null -> errors.fail("/decision", "REQUIRED")
+                !decision.isString -> errors.fail("/decision", "TYPE")
+                decision.stringValue() == "APPROVE" -> ReviewStatus.APPROVED
+                decision.stringValue() == "REJECT" -> ReviewStatus.REJECTED
+                else -> errors.fail("/decision", "ENUM")
+            }
+        val reason = body.get("reasonCode")
+        if (reason != null && !reason.isNull) errors.fail("/reasonCode", "UNSUPPORTED")
+        errors.throwIfAny()
+        return checkNotNull(status) to checkNotNull(key)
     }
 
     /** A path id that cannot match the Uuid7 pattern names no content, so it is treated as not found. */
@@ -142,6 +161,16 @@ internal object ContentRequests {
     private const val IDEMPOTENCY_POINTER = "#/header/Idempotency-Key"
     private val PLACEHOLDER_KEY = CategoryKey("invalid")
 
+    private fun parseKey(
+        raw: String?,
+        errors: Errors,
+    ): UUID? =
+        when {
+            raw == null -> errors.fail(IDEMPOTENCY_POINTER, "REQUIRED")
+            !isUuid7(raw) -> errors.fail(IDEMPOTENCY_POINTER, "PATTERN")
+            else -> UUID.fromString(raw)
+        }
+
     private class Errors {
         private val violations = mutableListOf<FieldViolation>()
 
@@ -160,13 +189,14 @@ internal object ContentRequests {
         fun document(
             body: JsonNode,
             requireMembers: Boolean,
+            allowed: Set<String> = fields,
         ) {
             if (!body.isObject) {
                 fail("", "TYPE")
                 return
             }
             if (requireMembers && body.isEmpty) fail("", "MIN_PROPERTIES")
-            body.propertyNames().filterNot(fields::contains).forEach { fail("/${escape(it)}", "UNKNOWN_PROPERTY") }
+            body.propertyNames().filterNot(allowed::contains).forEach { fail("/${escape(it)}", "UNKNOWN_PROPERTY") }
         }
 
         fun categoryKey(

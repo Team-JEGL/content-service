@@ -1,6 +1,7 @@
 package com.github.teamjegl.content.catalog.domain
 
 import com.github.teamjegl.content.category.domain.CategoryKey
+import com.github.teamjegl.content.shared.domain.ContentConflict
 import com.github.teamjegl.content.shared.domain.newId
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
@@ -35,6 +36,19 @@ class ContentTest {
         assertThat(approved.visibleTo(other)).isTrue()
         assertThat(approved.copy(visibility = Visibility.PRIVATE).visibleTo(other)).isFalse()
         assertThat(pending.copy(reviewStatus = ReviewStatus.REJECTED).visibleTo(other)).isFalse()
+    }
+
+    @Test
+    fun `a review changes only status version and update time`() {
+        val pending = register()
+        for (status in listOf(ReviewStatus.APPROVED, ReviewStatus.REJECTED)) {
+            val decided = pending.decideReview(status, later)
+            assertThat(decided).isEqualTo(pending.copy(reviewStatus = status, version = 2, updatedAt = later))
+            for (next in listOf(ReviewStatus.APPROVED, ReviewStatus.REJECTED)) {
+                assertThrows<ContentConflict> { decided.decideReview(next, later) }
+            }
+        }
+        assertThrows<IllegalArgumentException> { pending.decideReview(ReviewStatus.PENDING, later) }
     }
 
     @Test

@@ -82,12 +82,15 @@ class ContentSecurity(
                 val read = access(CATALOG_READ, admin = false)
                 val write = access(CATALOG_WRITE, admin = false)
                 val manage = access(CATEGORY_MANAGE, admin = true)
+                val review = access(REVIEW_MANAGE, admin = true)
                 it.requestMatchers(HttpMethod.GET, "/api/v1/categories").access(read)
                 it.requestMatchers(HttpMethod.GET, "/api/v1/contents/*").access(read)
                 it.requestMatchers(HttpMethod.POST, "/api/v1/contents").access(write)
                 it.requestMatchers(HttpMethod.PATCH, "/api/v1/contents/*").access(write)
                 it.requestMatchers(HttpMethod.POST, "/api/v1/categories").access(manage)
                 it.requestMatchers(HttpMethod.PATCH, "/api/v1/categories/*").access(manage)
+                it.requestMatchers(HttpMethod.GET, "/api/v1/content-reviews").access(review)
+                it.requestMatchers(HttpMethod.POST, "/api/v1/contents/*/review-decisions").access(review)
                 it.anyRequest().denyAll()
             }.oauth2ResourceServer {
                 it.jwt { }

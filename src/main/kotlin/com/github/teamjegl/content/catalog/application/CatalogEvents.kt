@@ -76,6 +76,7 @@ object CatalogEvents {
         reviewedBy: PrincipalRef,
         approvedAt: Instant,
         id: UUID = newId(),
+        traceparent: String? = null,
     ): ContentEvent {
         val data =
             linkedMapOf(
@@ -85,7 +86,7 @@ object CatalogEvents {
                 "reviewedBy" to principal(reviewedBy),
                 "approvedAt" to approvedAt.toString(),
             )
-        return build(APPROVED, content.id, approvedAt, data, id, null, null)
+        return build(APPROVED, content.id, approvedAt, data, id, traceparent, null)
     }
 
     /** E1-05 review decision PENDING → REJECTED. [reason] is a reason key (list pending, Q-09) or null. */
@@ -95,6 +96,7 @@ object CatalogEvents {
         reason: String?,
         rejectedAt: Instant,
         id: UUID = newId(),
+        traceparent: String? = null,
     ): ContentEvent {
         require(reason == null || reasonCode.matches(reason)) { "reasonCode must be a reason key" }
         val data =
@@ -104,7 +106,7 @@ object CatalogEvents {
                 "reasonCode" to reason,
                 "rejectedAt" to rejectedAt.toString(),
             )
-        return build(REJECTED, contentId, rejectedAt, data, id, null, null)
+        return build(REJECTED, contentId, rejectedAt, data, id, traceparent, null)
     }
 
     @Suppress("LongParameterList")

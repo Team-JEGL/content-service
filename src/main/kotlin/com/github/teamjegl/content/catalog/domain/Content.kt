@@ -1,6 +1,7 @@
 package com.github.teamjegl.content.catalog.domain
 
 import com.github.teamjegl.content.category.domain.CategoryKey
+import com.github.teamjegl.content.shared.domain.ContentConflict
 import com.github.teamjegl.content.shared.domain.FieldViolation
 import com.github.teamjegl.content.shared.domain.InvalidInput
 import java.math.BigDecimal
@@ -185,6 +186,15 @@ data class Content(
     fun visibleTo(viewer: Viewer): Boolean =
         viewer.reviewer || viewer.principal == registeredBy ||
             (reviewStatus == ReviewStatus.APPROVED && visibility == Visibility.PUBLIC)
+
+    fun decideReview(
+        decision: ReviewStatus,
+        now: Instant,
+    ): Content {
+        require(decision != ReviewStatus.PENDING)
+        if (reviewStatus != ReviewStatus.PENDING) throw ContentConflict("CONTENT_REVIEW_NOT_PENDING")
+        return copy(reviewStatus = decision, version = version + 1, updatedAt = maxOf(updatedAt, now))
+    }
 
     /**
      * Applies [change]; returns null when no field actually changes (including a change that only carried empty
