@@ -21,8 +21,14 @@ import java.time.temporal.ChronoUnit
 interface CategoryStore {
     fun find(key: CategoryKey): Category?
 
-    /** The key itself followed by its ancestors up to the root; empty when the key does not exist. */
-    fun lineage(key: CategoryKey): List<CategoryKey>
+    /**
+     * The key itself followed by its ancestors up to the root; empty when the key does not exist. With [stopAt] the
+     * walk ends at that ancestor (included), so a cycle check stops as soon as it finds the category being moved.
+     */
+    fun lineage(
+        key: CategoryKey,
+        stopAt: CategoryKey? = null,
+    ): List<CategoryKey>
 
     fun page(
         parent: CategoryKey?,
@@ -82,7 +88,7 @@ class CategoryService(
         val current = store.find(key) ?: throw ResourceNotFound()
         val candidate =
             (change.parent as? ParentChange.MoveTo)?.let { move ->
-                ParentCandidate(existingParent(move.key), store.lineage(move.key))
+                ParentCandidate(existingParent(move.key), store.lineage(move.key, stopAt = key))
             }
         val updated = current.update(change, candidate, now())
         store.update(updated)

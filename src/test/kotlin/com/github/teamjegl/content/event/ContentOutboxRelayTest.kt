@@ -40,7 +40,8 @@ class ContentOutboxRelayTest
                 status.setRollbackOnly()
             }
 
-            val records = consume(1)
+            // Other test classes share the database, so the relay may also publish their rows; only ours count.
+            val records = consume(setOf(committed.id, rolledBack.id))
             val record = records.single()
             val event = ContentEventContract.verify(record, TYPE)
             assertThat(event.path("id").asText()).isEqualTo(committed.id.toString())
@@ -76,7 +77,7 @@ class ContentOutboxRelayTest
             id = id,
         )
 
-        private fun consume(expected: Int): List<ConsumerRecord<String, String>> {
+        private fun consume(ids: Set<UUID>): List<ConsumerRecord<String, String>> {
             val properties =
                 mapOf(
                     "bootstrap.servers" to TestKafka.container.bootstrapServers,
@@ -86,11 +87,19 @@ class ContentOutboxRelayTest
             KafkaConsumer(properties, StringDeserializer(), StringDeserializer()).use { consumer ->
                 consumer.subscribe(listOf("content.catalog.events"))
                 val records = mutableListOf<ConsumerRecord<String, String>>()
-                val deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos()
-                while (records.size < expected && System.nanoTime() < deadline) {
-                    consumer.poll(Duration.ofMillis(500)).forEach(records::add)
+                val ours = { record: ConsumerRecord<String, String> ->
+                    val id =
+                        ContentEventContract.json
+                            .readTree(record.value())
+                            .path("id")
+                            .asText()
+                    if (ids.any { it.toString() == id }) records += record
                 }
-                consumer.poll(Duration.ofSeconds(2)).forEach(records::add)
+                val deadline = System.nanoTime() + Duration.ofSeconds(30).toNanos()
+                while (records.isEmpty() && System.nanoTime() < deadline) {
+                    consumer.poll(Duration.ofMillis(500)).forEach(ours)
+                }
+                consumer.poll(Duration.ofSeconds(2)).forEach(ours)
                 return records
             }
         }

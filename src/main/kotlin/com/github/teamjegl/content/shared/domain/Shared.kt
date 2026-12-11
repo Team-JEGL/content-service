@@ -20,7 +20,20 @@ class InvalidInput(
     constructor(pointer: String, code: String) : this(listOf(FieldViolation(pointer, code)))
 }
 
-class ResourceNotFound : ContentFailure("RESOURCE_NOT_FOUND")
+class ResourceNotFound(
+    code: String = "RESOURCE_NOT_FOUND",
+) : ContentFailure(code)
+
+/** The caller may see the resource but is not allowed to change it (403). */
+class ContentForbidden : ContentFailure("AUTH_FORBIDDEN")
+
+/** `If-Match` does not match the current version (412). */
+class PreconditionFailed : ContentFailure("PRECONDITION_FAILED")
+
+/** The request is well formed but cannot be processed as sent (422), for example a reused Idempotency-Key. */
+class Unprocessable(
+    code: String,
+) : ContentFailure(code)
 
 class ContentConflict(
     code: String,

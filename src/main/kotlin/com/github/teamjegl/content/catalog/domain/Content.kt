@@ -1,0 +1,262 @@
+package com.github.teamjegl.content.catalog.domain
+
+import com.github.teamjegl.content.category.domain.CategoryKey
+import com.github.teamjegl.content.shared.domain.FieldViolation
+import com.github.teamjegl.content.shared.domain.InvalidInput
+import java.math.BigDecimal
+import java.time.Instant
+import java.time.LocalDate
+import java.util.UUID
+
+/** PUBLIC = every signed-in user once approved, PRIVATE = the registrant (and reviewers) only. */
+enum class Visibility { PUBLIC, PRIVATE }
+
+enum class ReviewStatus { PENDING, APPROVED, REJECTED }
+
+enum class PrincipalType { USER, GROUP, SYSTEM }
+
+/** platform-common PrincipalRef 1.0.0. */
+data class PrincipalRef(
+    val type: PrincipalType,
+    val id: UUID,
+)
+
+/** Who is reading: [reviewer] callers hold the review authority and see every content item. */
+data class Viewer(
+    val principal: PrincipalRef,
+    val reviewer: Boolean,
+)
+
+/** The `changedFields` vocabulary of `content.catalog.item-updated.v1`, in contract order. */
+enum class ContentField(
+    val json: String,
+) {
+    CATEGORY_KEY("categoryKey"),
+    TITLE("title"),
+    ORIGINAL_TITLE("originalTitle"),
+    DESCRIPTION("description"),
+    PARENT_ID("parentId"),
+    TAGS("tags"),
+    EXTERNAL_IDS("externalIds"),
+    RELEASE_DATE("releaseDate"),
+    ATTRIBUTES("attributes"),
+    VISIBILITY("visibility"),
+}
+
+/** Text rules shared by the catalog fields. */
+object ContentText {
+    const val TITLE_MAX = 200
+    const val DESCRIPTION_MAX = 5000
+
+    /**
+     * Length counts Unicode code points (JSON Schema `maxLength`). PostgreSQL text cannot hold U+0000 and the JSON
+     * cannot carry unpaired surrogates, so both are `CHARACTER` violations.
+     */
+    fun violation(
+        value: String,
+        min: Int,
+        max: Int,
+    ): String? =
+        when {
+            value.codePointCount(0, value.length) !in min..max -> "LENGTH"
+            !storable(value) -> "CHARACTER"
+            else -> null
+        }
+
+    private fun storable(value: String): Boolean =
+        value.codePoints().noneMatch { it == 0 || Character.getType(it) == Character.SURROGATE.toInt() }
+}
+
+/**
+ * Category specific attributes: a flat map of string (≤ 500 code points), number or boolean values. Numbers are
+ * kept as [BigDecimal] without trailing zeros, so `12` and `12.0` are the same value.
+ */
+class ContentAttributes(
+    values: Map<String, Any>,
+) {
+    val values: Map<String, Any> = values.mapValues { (_, value) -> normalize(value) }.toSortedMap()
+
+    init {
+        require(violations(values).isEmpty()) { "Invalid content attributes" }
+    }
+
+    fun merge(changes: Map<String, Any>): ContentAttributes = ContentAttributes(values + changes)
+
+    override fun equals(other: Any?) = other is ContentAttributes && other.values == values
+
+    override fun hashCode() = values.hashCode()
+
+    override fun toString() = values.toString()
+
+    companion object {
+        const val MAX_PROPERTIES = 50
+        private const val MAX_TEXT = 500
+        private val name = Regex("^[a-z][a-zA-Z0-9]{0,39}$")
+
+        /** (attribute name, violation code) pairs; an empty name stands for the whole object. */
+        fun violations(values: Map<String, Any?>): List<Pair<String, String>> {
+            if (values.size > MAX_PROPERTIES) return listOf("" to "MAX_PROPERTIES")
+            return values.mapNotNull { (key, value) ->
+                when {
+                    !name.matches(key) -> key to "PATTERN"
+                    value is String -> ContentText.violation(value, 0, MAX_TEXT)?.let { key to it }
+                    value is BigDecimal || value is Boolean -> null
+                    else -> key to "TYPE"
+                }
+            }
+        }
+
+        /** `120`, `120.0` and `1.2E+2` all become `120`, so numbers compare and serialize in plain form. */
+        private fun normalize(value: Any): Any {
+            if (value !is BigDecimal) return value
+            val stripped = value.stripTrailingZeros()
+            return if (stripped.scale() < 0) stripped.setScale(0) else stripped
+        }
+    }
+}
+
+/** A registration request after validation. */
+data class ContentDraft(
+    val categoryKey: CategoryKey,
+    val title: String,
+    val originalTitle: String?,
+    val description: String?,
+    val parentId: UUID?,
+    val releaseDate: LocalDate?,
+    val attributes: ContentAttributes,
+    val visibility: Visibility,
+)
+
+/** A merge-patch assignment of a nullable field: `Assign(null)` clears it, a missing [Assign] leaves it alone. */
+data class Assign<out T>(
+    val value: T,
+)
+
+/** The assigned value, or [current] when the field is not part of the change. */
+fun <T> Assign<T>?.or(current: T): T = if (this == null) current else value
+
+/** A merge-patch change. Null members are left unchanged; [attributes] entries are added or replaced. */
+data class ContentChange(
+    val categoryKey: CategoryKey? = null,
+    val title: String? = null,
+    val originalTitle: Assign<String?>? = null,
+    val description: Assign<String?>? = null,
+    val parentId: Assign<UUID?>? = null,
+    val releaseDate: Assign<LocalDate?>? = null,
+    val attributes: Map<String, Any>? = null,
+    val visibility: Visibility? = null,
+) {
+    val isEmpty: Boolean
+        get() =
+            listOf(categoryKey, title, originalTitle, description, parentId, releaseDate, attributes, visibility)
+                .all { it == null }
+}
+
+data class ContentUpdate(
+    val content: Content,
+    val changed: Set<ContentField>,
+)
+
+data class Content(
+    val id: UUID,
+    val categoryKey: CategoryKey,
+    val title: String,
+    val originalTitle: String?,
+    val description: String?,
+    val parentId: UUID?,
+    val releaseDate: LocalDate?,
+    val attributes: ContentAttributes,
+    val visibility: Visibility,
+    val reviewStatus: ReviewStatus,
+    val registeredBy: PrincipalRef,
+    val version: Int,
+    val createdAt: Instant,
+    val updatedAt: Instant,
+) {
+    init {
+        require(ContentText.violation(title, 1, ContentText.TITLE_MAX) == null) { "Invalid title" }
+        require(originalTitle == null || ContentText.violation(originalTitle, 0, ContentText.TITLE_MAX) == null)
+        require(description == null || ContentText.violation(description, 0, ContentText.DESCRIPTION_MAX) == null)
+        require(parentId != id) { "Content cannot be its own parent" }
+        require(version >= 1 && updatedAt >= createdAt)
+    }
+
+    /** The registrant and reviewers see everything; other users only see approved public content. */
+    fun visibleTo(viewer: Viewer): Boolean =
+        viewer.reviewer || viewer.principal == registeredBy ||
+            (reviewStatus == ReviewStatus.APPROVED && visibility == Visibility.PUBLIC)
+
+    /**
+     * Applies [change]; returns null when no field actually changes (including a change that only carried empty
+     * tags or external ids), so no new version or event is produced.
+     */
+    fun update(
+        change: ContentChange,
+        now: Instant,
+    ): ContentUpdate? {
+        // An empty change (for example only empty tags) copies every field, so it reports nothing as changed.
+        change.attributes?.let(::requireMergeable)
+        val next =
+            copy(
+                categoryKey = change.categoryKey ?: categoryKey,
+                title = change.title ?: title,
+                originalTitle = change.originalTitle.or(originalTitle),
+                description = change.description.or(description),
+                parentId = change.parentId.or(parentId),
+                releaseDate = change.releaseDate.or(releaseDate),
+                attributes = change.attributes?.let(attributes::merge) ?: attributes,
+                visibility = change.visibility ?: visibility,
+            )
+        val changed = ContentField.entries.filter { field -> value(field) != next.value(field) }.toSet()
+        if (changed.isEmpty()) return null
+        return ContentUpdate(next.copy(version = version + 1, updatedAt = now), changed)
+    }
+
+    /** Attribute changes are checked alone by the request reader; the merged result must fit the limit too. */
+    private fun requireMergeable(changes: Map<String, Any>) {
+        val violations = ContentAttributes.violations(attributes.values + changes)
+        if (violations.isNotEmpty()) {
+            throw InvalidInput(violations.map { (name, code) -> FieldViolation(pointer(name), code) })
+        }
+    }
+
+    private fun pointer(name: String) = if (name.isEmpty()) "/attributes" else "/attributes/$name"
+
+    private fun value(field: ContentField): Any? =
+        when (field) {
+            ContentField.CATEGORY_KEY -> categoryKey
+            ContentField.TITLE -> title
+            ContentField.ORIGINAL_TITLE -> originalTitle
+            ContentField.DESCRIPTION -> description
+            ContentField.PARENT_ID -> parentId
+            ContentField.TAGS, ContentField.EXTERNAL_IDS -> null
+            ContentField.RELEASE_DATE -> releaseDate
+            ContentField.ATTRIBUTES -> attributes
+            ContentField.VISIBILITY -> visibility
+        }
+
+    companion object {
+        /** D-V41-18: users register content and an administrator reviews it before it becomes public. */
+        fun register(
+            id: UUID,
+            draft: ContentDraft,
+            registeredBy: PrincipalRef,
+            now: Instant,
+        ) = Content(
+            id = id,
+            categoryKey = draft.categoryKey,
+            title = draft.title,
+            originalTitle = draft.originalTitle,
+            description = draft.description,
+            parentId = draft.parentId,
+            releaseDate = draft.releaseDate,
+            attributes = draft.attributes,
+            visibility = draft.visibility,
+            reviewStatus = ReviewStatus.PENDING,
+            registeredBy = registeredBy,
+            version = 1,
+            createdAt = now,
+            updatedAt = now,
+        )
+    }
+}
