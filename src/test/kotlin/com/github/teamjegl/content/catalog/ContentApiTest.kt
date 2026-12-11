@@ -42,7 +42,9 @@ class ContentApiTest
         private val ownerId = newId()
         private val owner = MockIssuer.user(RW, overrides = mapOf("sub" to ownerId.toString()))
         private val other = MockIssuer.user(RW)
-        private val reviewer = MockIssuer.user("$RW content.review:manage", mfa = true)
+        private val reviewerId = newId()
+        private val reviewer =
+            MockIssuer.user("$RW content.review:manage", mfa = true, overrides = mapOf("sub" to reviewerId.toString()))
         private val reviewerWithoutMfa = MockIssuer.user("$RW content.review:manage")
 
         @Test
@@ -363,6 +365,94 @@ class ContentApiTest
             assertThat(patchAsJson.statusCode()).isEqualTo(415)
         }
 
+        @Test
+        fun `approval publishes public content and replays the first review response`() {
+            val id = created(VALID)
+            val key = newId().toString()
+            val review = review(id, "APPROVE", key)
+            assertThat(review.statusCode()).describedAs(review.body()).isEqualTo(200)
+            assertThat(OpenApiContract.violations("Content", review.body())).isEmpty()
+            val approved = json.readTree(review.body())
+            assertThat(approved.path("reviewStatus").asText()).isEqualTo("APPROVED")
+            assertThat(review.headers().firstValue("ETag")).hasValue("\"2\"")
+            assertThat(call("GET", "/api/v1/contents/$id", other).statusCode()).isEqualTo(200)
+            val event = events(id).last()
+            assertThat(ContentEventContract.violations(APPROVED, event)).isEmpty()
+            val actor = event.path("data").path("reviewedBy")
+            assertThat(actor.path("id").asText()).isEqualTo(reviewerId.toString())
+            val approvedAt = event.path("data").path("approvedAt").asText()
+            assertThat(approvedAt).isEqualTo(approved.path("updatedAt").asText())
+
+            assertThat(patch(id, """{"title":"edited after approval"}""").statusCode()).isEqualTo(200)
+            assertThat(json.readTree(review(id, "APPROVE", key).body())).isEqualTo(approved)
+            assertProblem(review(id, "REJECT", key), 422, "IDEMPOTENCY_KEY_MISMATCH")
+            assertProblem(review(created(VALID), "APPROVE", key), 422, "IDEMPOTENCY_KEY_MISMATCH")
+            assertProblem(review(id, "REJECT"), 409, "CONTENT_REVIEW_NOT_PENDING")
+            assertThat(events(id).map { it.path("type").asText() }).containsExactly(REGISTERED, APPROVED, UPDATED)
+        }
+
+        @Test
+        fun `rejection is hidden from other users and stores a null reason in the event`() {
+            val id = created(VALID)
+            val response = review(id, "REJECT")
+            assertThat(response.statusCode()).describedAs(response.body()).isEqualTo(200)
+            assertThat(json.readTree(response.body()).path("reviewStatus").asText()).isEqualTo("REJECTED")
+            assertProblem(call("GET", "/api/v1/contents/$id", other), 404, "CONTENT_NOT_FOUND")
+            assertThat(call("GET", "/api/v1/contents/$id", owner).statusCode()).isEqualTo(200)
+            assertProblem(review(id, "APPROVE"), 409, "CONTENT_REVIEW_NOT_PENDING")
+            val event = events(id).last()
+            assertThat(ContentEventContract.violations(REJECTED, event)).isEmpty()
+            assertThat(event.path("data").path("reasonCode").isNull).isTrue()
+        }
+
+        @Test
+        fun `review requires admin scope and MFA and validates the contract request`() {
+            val id = created(VALID)
+            assertProblem(review(id, "APPROVE", token = null), 401, "AUTH_UNAUTHENTICATED")
+            assertProblem(review(id, "APPROVE", token = owner), 403, "AUTH_INSUFFICIENT_SCOPE")
+            assertProblem(review(id, "APPROVE", token = reviewerWithoutMfa), 403, "AUTH_MFA_REQUIRED")
+            assertProblem(review(newId().toString(), "APPROVE"), 404, "CONTENT_NOT_FOUND")
+            assertFieldError(review(id, "PENDING"), "/decision", "ENUM")
+            assertFieldError(review(id, "REJECT", reason = "\"OTHER\""), "/reasonCode", "UNSUPPORTED")
+            assertFieldError(review(id, "APPROVE", key = null), "#/header/Idempotency-Key", "REQUIRED")
+            assertThat(events(id)).hasSize(1)
+        }
+
+        @Test
+        fun `concurrent conflicting review decisions emit exactly one event`() {
+            val id = created(VALID)
+            val start = CountDownLatch(1)
+            val executor = Executors.newFixedThreadPool(2)
+            try {
+                val results =
+                    listOf("APPROVE", "REJECT").map { decision ->
+                        executor.submit<Int> {
+                            start.await()
+                            review(id, decision).statusCode()
+                        }
+                    }
+                start.countDown()
+                assertThat(results.map { it.get(20, TimeUnit.SECONDS) }).containsExactlyInAnyOrder(200, 409)
+                assertThat(events(id)).hasSize(2)
+            } finally {
+                executor.shutdownNow()
+            }
+        }
+
+        private fun review(
+            id: String,
+            decision: String,
+            key: String? = newId().toString(),
+            token: String? = reviewer,
+            reason: String = "null",
+        ) = call(
+            "POST",
+            "/api/v1/contents/$id/review-decisions",
+            token,
+            """{"decision":"$decision","reasonCode":$reason}""",
+            headers = key?.let { mapOf("Idempotency-Key" to it) }.orEmpty(),
+        )
+
         private fun created(body: String): String {
             val response = register(body)
             assertThat(response.statusCode()).describedAs(response.body()).isEqualTo(201)
@@ -469,6 +559,8 @@ class ContentApiTest
             private const val RW = "content.catalog:read content.catalog:write"
             private const val MERGE_PATCH = "application/merge-patch+json"
             private const val REGISTERED = "content.catalog.item-registered.v1"
+            private const val APPROVED = "content.catalog.item-approved.v1"
+            private const val REJECTED = "content.catalog.item-rejected.v1"
             private const val UPDATED = "content.catalog.item-updated.v1"
             private const val TRACEPARENT = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
             private const val VALID = """{"categoryKey":"movie","title":"유효"}"""

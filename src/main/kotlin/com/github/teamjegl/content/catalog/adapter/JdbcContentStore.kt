@@ -1,7 +1,8 @@
 package com.github.teamjegl.content.catalog.adapter
 
 import com.github.teamjegl.content.catalog.application.ContentStore
-import com.github.teamjegl.content.catalog.application.RegistrationKey
+import com.github.teamjegl.content.catalog.application.ContentWriteKey
+import com.github.teamjegl.content.catalog.application.ContentWriteOperation
 import com.github.teamjegl.content.catalog.domain.Content
 import com.github.teamjegl.content.catalog.domain.ContentAttributes
 import com.github.teamjegl.content.catalog.domain.PrincipalRef
@@ -137,12 +138,12 @@ class JdbcContentStore(
             .list()
     }
 
-    override fun claimKey(key: RegistrationKey): RegistrationKey? {
+    override fun claimKey(key: ContentWriteKey): ContentWriteKey? {
         val inserted =
             db
                 .sql(
                     """
-                    INSERT INTO content_registration_key (principal_id, idempotency_key, request_hash, content_id,
+                    INSERT INTO ${key.table} (principal_id, idempotency_key, request_hash, content_id,
                         created_at)
                     VALUES (:principal, :key, :hash, :content, clock_timestamp())
                     ON CONFLICT (principal_id, idempotency_key) DO NOTHING
@@ -156,7 +157,7 @@ class JdbcContentStore(
         return db
             .sql(
                 """
-                SELECT request_hash, content_id FROM content_registration_key
+                SELECT request_hash, content_id FROM ${key.table}
                 WHERE principal_id = :principal AND idempotency_key = :key
                 """.trimIndent(),
             ).param("principal", key.principal)
@@ -169,15 +170,15 @@ class JdbcContentStore(
             }.single()
     }
 
-    override fun recordRegistration(
-        key: RegistrationKey,
+    override fun recordResult(
+        key: ContentWriteKey,
         content: Content,
     ) {
         val recorded =
             db
                 .sql(
                     """
-                    UPDATE content_registration_key k SET registered = to_jsonb(c)
+                    UPDATE ${key.table} k SET ${key.snapshot} = to_jsonb(c)
                     FROM content c
                     WHERE c.id = :content AND k.principal_id = :principal AND k.idempotency_key = :key
                       AND k.content_id = c.id
@@ -186,22 +187,36 @@ class JdbcContentStore(
                 .param("principal", key.principal)
                 .param("key", key.key)
                 .update()
-        check(recorded == 1) { "Registration result was not recorded" }
+        check(recorded == 1) { "Content write result was not recorded" }
     }
 
-    override fun registration(key: RegistrationKey): Content? =
+    override fun result(key: ContentWriteKey): Content? =
         db
             .sql(
                 """
-                SELECT r.* FROM content_registration_key k
-                CROSS JOIN LATERAL jsonb_populate_record(NULL::content, k.registered) r
-                WHERE k.principal_id = :principal AND k.idempotency_key = :key AND k.registered IS NOT NULL
+                SELECT r.* FROM ${key.table} k
+                CROSS JOIN LATERAL jsonb_populate_record(NULL::content, k.${key.snapshot}) r
+                WHERE k.principal_id = :principal AND k.idempotency_key = :key AND k.${key.snapshot} IS NOT NULL
                 """.trimIndent(),
             ).param("principal", key.principal)
             .param("key", key.key)
             .query { row, _ -> map(row) }
             .optional()
             .orElse(null)
+
+    private val ContentWriteKey.table: String
+        get() =
+            when (operation) {
+                ContentWriteOperation.REGISTER -> "content_registration_key"
+                ContentWriteOperation.REVIEW -> "content_review_key"
+            }
+
+    private val ContentWriteKey.snapshot: String
+        get() =
+            when (operation) {
+                ContentWriteOperation.REGISTER -> "registered"
+                ContentWriteOperation.REVIEW -> "decided"
+            }
 
     private fun JdbcClient.StatementSpec.bind(content: Content) =
         param("id", content.id)

@@ -3,6 +3,7 @@ package com.github.teamjegl.content.catalog.application
 import com.github.teamjegl.content.catalog.domain.Content
 import com.github.teamjegl.content.catalog.domain.ContentChange
 import com.github.teamjegl.content.catalog.domain.ContentDraft
+import com.github.teamjegl.content.catalog.domain.ReviewStatus
 import com.github.teamjegl.content.catalog.domain.Viewer
 import com.github.teamjegl.content.category.domain.CategoryKey
 import com.github.teamjegl.content.shared.domain.ContentConflict
@@ -48,23 +49,26 @@ interface ContentStore {
     fun lockHierarchy()
 
     /**
-     * Claims an Idempotency-Key for [contentId]. Returns the existing claim instead when the key was used before;
+     * Claims an Idempotency-Key for a caller and operation. Returns the existing claim when the key was used before;
      * a concurrent claim of the same key waits until the first transaction ends.
      */
-    fun claimKey(key: RegistrationKey): RegistrationKey?
+    fun claimKey(key: ContentWriteKey): ContentWriteKey?
 
-    /** Keeps [content] as the first registration result of [key], so a retry reproduces it unchanged. */
-    fun recordRegistration(
-        key: RegistrationKey,
+    /** Keeps [content] as the first result of [key], so a retry reproduces it unchanged. */
+    fun recordResult(
+        key: ContentWriteKey,
         content: Content,
     )
 
-    /** The registration result kept for [key]. */
-    fun registration(key: RegistrationKey): Content?
+    /** The original result kept for [key]. */
+    fun result(key: ContentWriteKey): Content?
 }
 
-/** One Idempotency-Key of a registrant and the request it was first used with. */
-data class RegistrationKey(
+enum class ContentWriteOperation { REGISTER, REVIEW }
+
+/** One Idempotency-Key of a caller and the request it was first used with. */
+data class ContentWriteKey(
+    val operation: ContentWriteOperation,
     val principal: UUID,
     val key: UUID,
     val requestHash: String,
@@ -110,18 +114,42 @@ class ContentService(
         context: WriteContext,
     ): Registration {
         val registrant = context.viewer.principal
-        val claim = RegistrationKey(registrant.id, idempotencyKey, requestHash, newId())
-        store.claimKey(claim)?.let { previous ->
-            if (previous.requestHash != requestHash) throw Unprocessable("IDEMPOTENCY_KEY_MISMATCH")
-            return Registration.Replayed(checkNotNull(store.registration(previous)))
-        }
+        val claim = ContentWriteKey(ContentWriteOperation.REGISTER, registrant.id, idempotencyKey, requestHash, newId())
+        replay(claim)?.let { return Registration.Replayed(it) }
         requireUsableCategory(draft.categoryKey)
         draft.parentId?.let { requireVisibleParent(it, context.viewer) }
         val content = Content.register(claim.contentId, draft, registrant, now())
         store.insert(content)
-        store.recordRegistration(claim, content)
+        store.recordResult(claim, content)
         outbox.append(CatalogEvents.registered(content, traceparent = context.traceparent))
         return Registration.Created(content)
+    }
+
+    @Transactional
+    fun decideReview(
+        id: UUID,
+        decision: ReviewStatus,
+        idempotencyKey: UUID,
+        reviewer: Viewer,
+    ): Content {
+        if (!reviewer.reviewer) throw ContentForbidden()
+        // The decision is the only varying request field until Q-09 defines reason codes.
+        val claim =
+            ContentWriteKey(ContentWriteOperation.REVIEW, reviewer.principal.id, idempotencyKey, decision.name, id)
+        replay(claim)?.let { return it }
+
+        val current = store.lock(id) ?: throw notFound()
+        val decided = current.decideReview(decision, now())
+        store.update(decided)
+        store.recordResult(claim, decided)
+        val event =
+            when (decided.reviewStatus) {
+                ReviewStatus.APPROVED -> CatalogEvents.approved(decided, reviewer.principal, decided.updatedAt)
+                ReviewStatus.REJECTED -> CatalogEvents.rejected(id, reviewer.principal, null, decided.updatedAt)
+                ReviewStatus.PENDING -> error("A review decision cannot leave content pending")
+            }
+        outbox.append(event)
+        return decided
     }
 
     @Transactional
@@ -144,6 +172,15 @@ class ContentService(
         store.update(update.content)
         outbox.append(CatalogEvents.updated(update.content, update.changed, traceparent = context.traceparent))
         return update.content
+    }
+
+    private fun replay(claim: ContentWriteKey): Content? {
+        val previous = store.claimKey(claim) ?: return null
+        val differentTarget = claim.operation == ContentWriteOperation.REVIEW && previous.contentId != claim.contentId
+        if (differentTarget || previous.requestHash != claim.requestHash) {
+            throw Unprocessable("IDEMPOTENCY_KEY_MISMATCH")
+        }
+        return checkNotNull(store.result(previous))
     }
 
     /** Locks the row; hidden content is not found, visible content of someone else is forbidden (Q-09 open). */

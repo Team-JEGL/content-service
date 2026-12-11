@@ -56,6 +56,18 @@ class ContentController(
         return ok(content)
     }
 
+    @PostMapping("/{contentId}/review-decisions", consumes = [MediaType.APPLICATION_JSON_VALUE])
+    fun review(
+        @PathVariable contentId: String,
+        @RequestBody body: JsonNode,
+        @RequestHeader("Idempotency-Key", required = false) idempotencyKey: String?,
+        authentication: JwtAuthenticationToken,
+    ): ResponseEntity<ContentResponse> {
+        val id = ContentRequests.pathId(contentId)
+        val (decision, key) = ContentRequests.review(body, idempotencyKey)
+        return ok(contents.decideReview(id, decision, key, viewer(authentication)))
+    }
+
     @PatchMapping("/{contentId}", consumes = [MERGE_PATCH])
     fun update(
         @PathVariable contentId: String,

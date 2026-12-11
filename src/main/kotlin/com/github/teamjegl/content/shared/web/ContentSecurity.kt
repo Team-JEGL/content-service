@@ -90,6 +90,7 @@ class ContentSecurity(
                 it.requestMatchers(HttpMethod.POST, "/api/v1/categories").access(manage)
                 it.requestMatchers(HttpMethod.PATCH, "/api/v1/categories/*").access(manage)
                 it.requestMatchers(HttpMethod.GET, "/api/v1/content-reviews").access(review)
+                it.requestMatchers(HttpMethod.POST, "/api/v1/contents/*/review-decisions").access(review)
                 it.anyRequest().denyAll()
             }.oauth2ResourceServer {
                 it.jwt { }
