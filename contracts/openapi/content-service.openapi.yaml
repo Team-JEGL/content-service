@@ -1,7 +1,7 @@
 # content-service OpenAPI 3.1 계약 초안 — E1(e1-v0.1.0). 신규 서비스(저장소 미생성, Q-02: E1-04 착수 때 생성).
 # components 중 platform-common/openapi/common-components.yaml 과 같은 이름의 항목은 공통 원본의 복사본이다(직접 수정 금지).
 # x-schema-id 가 있는 스키마(PrincipalRef)는 platform-common common-contracts 1.0.0 사본이다(tools/check-e1.mjs 가 검사).
-# 미확정 정책(Q-09 등록 권한·검수·외부 제공자, D-B16 관리자 권한)은 값 없이 구조만 예약했다.
+# 미확정 정책(Q-09 등록 권한·검수·외부 제공자)은 값 없이 구조만 예약했다.
 openapi: 3.1.0
 info:
   title: content-service API
@@ -24,6 +24,11 @@ paths:
     get:
       operationId: listCategories
       summary: 카테고리 목록
+      description: |
+        정렬은 `key` 오름차순이다. 비활성(`active=false`) 카테고리도 목록에 포함한다.
+        `parentKey`를 지정하지 않으면 계층과 관계없이 전체 카테고리를 평면 목록으로 반환한다.
+        지정하면 그 카테고리의 직속 하위만 반환한다(손자 이하는 포함하지 않는다).
+        단건 조회 경로는 없다. 카테고리 이벤트(`content.category.*`)는 이 버전에 없다(README "Category 정책" 참고).
       security:
         - platformOidc:
             - content.catalog:read
@@ -75,9 +80,14 @@ paths:
     post:
       operationId: createCategory
       summary: 카테고리 추가 (관리자, 코드 변경 없는 확장)
-      description: 관리자 역할 매핑은 D-B16(미확정). 같은 key가 있으면 409 `CONTENT_CATEGORY_KEY_EXISTS`
-      x-pending-decision:
-        - D-B16
+      description: |
+        사용자 토큰, `content.category:manage` scope, MFA(`amr`)가 모두 필요하다. MFA가 없으면 403 `AUTH_MFA_REQUIRED`.
+        D-B16 부분 확정(2026-12-11)에 따라 auth-service는 `ADMIN` 역할을 보유하고 이번 인증에서 MFA를 완료했으며
+        DB의 `administrator` 값을 재조회한 결과가 `true`일 때만 이 scope를 발급한다.
+        하나라도 충족하지 않으면 이 scope를 제외한 토큰을 발급한다.
+        같은 key가 있으면 409 `CONTENT_CATEGORY_KEY_EXISTS`.
+        `parentKey`의 카테고리가 없으면 400 `VALIDATION_FAILED`(pointer `/parentKey`, code `NOT_FOUND`),
+        비활성이면 400 `VALIDATION_FAILED`(pointer `/parentKey`, code `INACTIVE`).
       security:
         - platformOidc:
             - content.category:manage
@@ -114,13 +124,28 @@ paths:
       - name: categoryKey
         in: path
         required: true
+        description: |
+          카테고리 key. 경로에서는 `CategoryKey` 형식을 검증하지 않는다.
+          형식에 맞지 않는 key는 존재할 수 없으므로 400이 아니라 404 `RESOURCE_NOT_FOUND`로 응답한다.
+          형식 검증은 생성 요청의 `key`와 본문 `parentKey`에만 적용한다.
         schema:
-          $ref: "#/components/schemas/CategoryKey"
+          type: string
+          minLength: 1
     patch:
       operationId: updateCategory
       summary: 카테고리 이름·상위·사용 여부 변경 (관리자). key는 바꿀 수 없다
-      x-pending-decision:
-        - D-B16
+      description: |
+        사용자 토큰, `content.category:manage` scope, MFA(`amr`)가 모두 필요하다. MFA가 없으면 403 `AUTH_MFA_REQUIRED`.
+        D-B16 부분 확정(2026-12-11)에 따라 auth-service는 `ADMIN` 역할을 보유하고 이번 인증에서 MFA를 완료했으며
+        DB의 `administrator` 값을 재조회한 결과가 `true`일 때만 이 scope를 발급한다.
+        하나라도 충족하지 않으면 이 scope를 제외한 토큰을 발급한다.
+        - 경로의 key에 해당하는 카테고리가 없으면 404 `RESOURCE_NOT_FOUND`. key가 `CategoryKey` 형식에 맞지 않아도 400이 아니라 같은 404다(경로 파라미터는 패턴 없는 string).
+        - `names`는 언어별 병합이다. 요청에 있는 언어 태그만 추가하거나 교체하고 나머지 언어는 그대로 둔다. 언어 삭제는 지원하지 않는다.
+        - 새 `parentKey`의 카테고리가 없으면 400 `VALIDATION_FAILED`(pointer `/parentKey`, code `NOT_FOUND`),
+          비활성이면 400(code `INACTIVE`). 판정은 직계 상위만 본다.
+        - 비활성 상위에 이미 연결된 하위는 유지한다. 같은 상위를 다시 지정하는 요청과 이름·사용 여부 변경은 허용한다.
+          상위를 비활성화해도 하위로 전파하지 않는다.
+        - 상하위 순환이 생기면 409 `CONTENT_PARENT_CYCLE`(콘텐츠 상하위와 같은 code).
       security:
         - platformOidc:
             - content.category:manage
@@ -431,15 +456,15 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
-  /api/v1/external-content-ids/{provider}/{externalId}:
+  /api/v1/external-content-ids:
     parameters:
       - name: provider
-        in: path
+        in: query
         required: true
         schema:
           $ref: "#/components/schemas/ExternalProviderKey"
       - name: externalId
-        in: path
+        in: query
         required: true
         schema:
           type: string
@@ -475,7 +500,6 @@ paths:
       summary: 검수 대기열 (검수 권한)
       x-pending-decision:
         - Q-09
-        - D-B16
       security:
         - platformOidc:
             - content.review:manage
@@ -516,7 +540,6 @@ paths:
         승인은 `content.catalog.item-approved.v1`, 반려는 `content.catalog.item-rejected.v1`을 발행한다(reviewedBy = 실제 검수자).
       x-pending-decision:
         - Q-09
-        - D-B16
       security:
         - platformOidc:
             - content.review:manage
@@ -716,7 +739,7 @@ components:
           $ref: "#/components/schemas/LocalizedNames"
         active:
           type: boolean
-          description: false면 새 등록에 쓸 수 없다. 기존 콘텐츠는 유지한다
+          description: false면 새 등록과 새 하위 연결에 쓸 수 없다. 기존 콘텐츠와 이미 연결된 하위는 유지한다
         createdAt:
           $ref: "#/components/schemas/Instant"
         updatedAt:
@@ -746,7 +769,9 @@ components:
             - $ref: "#/components/schemas/CategoryKey"
             - type: "null"
         names:
-          $ref: "#/components/schemas/LocalizedNames"
+          allOf:
+            - $ref: "#/components/schemas/LocalizedNames"
+          description: 언어별 추가·교체만 한다. 빠진 언어는 유지하며 언어 삭제는 지원하지 않는다
         active:
           type: boolean
       additionalProperties: false

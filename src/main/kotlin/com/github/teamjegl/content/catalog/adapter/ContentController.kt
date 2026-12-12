@@ -4,11 +4,13 @@ import com.github.teamjegl.content.catalog.application.ContentService
 import com.github.teamjegl.content.catalog.application.ETags
 import com.github.teamjegl.content.catalog.application.WriteContext
 import com.github.teamjegl.content.catalog.domain.Content
+import com.github.teamjegl.content.catalog.domain.ExternalId
 import com.github.teamjegl.content.catalog.domain.PrincipalRef
 import com.github.teamjegl.content.catalog.domain.PrincipalType
 import com.github.teamjegl.content.catalog.domain.Viewer
 import com.github.teamjegl.content.shared.web.REVIEW_MANAGE
 import com.github.teamjegl.content.shared.web.hasMfa
+import jakarta.servlet.http.HttpServletRequest
 import org.springframework.http.HttpHeaders
 import org.springframework.http.MediaType
 import org.springframework.http.ResponseEntity
@@ -27,11 +29,11 @@ import java.net.URI
 import java.util.UUID
 
 @RestController
-@RequestMapping("/api/v1/contents", produces = [MediaType.APPLICATION_JSON_VALUE])
+@RequestMapping("/api/v1", produces = [MediaType.APPLICATION_JSON_VALUE])
 class ContentController(
     private val contents: ContentService,
 ) {
-    @PostMapping(consumes = [MediaType.APPLICATION_JSON_VALUE])
+    @PostMapping("/contents", consumes = [MediaType.APPLICATION_JSON_VALUE])
     fun register(
         @RequestBody body: JsonNode,
         @RequestHeader("Idempotency-Key", required = false) idempotencyKey: String?,
@@ -48,13 +50,13 @@ class ContentController(
             .body(ContentResponse.of(content))
     }
 
-    @GetMapping
+    @GetMapping("/contents")
     fun search(
         @RequestParam parameters: Map<String, String>,
         authentication: JwtAuthenticationToken,
     ): ContentPage = ContentPage.of(contents.search(ContentSearchRequests.parse(parameters), viewer(authentication)))
 
-    @GetMapping("/{contentId}")
+    @GetMapping("/contents/{contentId}")
     fun get(
         @PathVariable contentId: String,
         authentication: JwtAuthenticationToken,
@@ -63,7 +65,20 @@ class ContentController(
         return ok(content)
     }
 
-    @PostMapping("/{contentId}/review-decisions", consumes = [MediaType.APPLICATION_JSON_VALUE])
+    @GetMapping("/external-content-ids")
+    fun getByExternalId(
+        request: HttpServletRequest,
+        authentication: JwtAuthenticationToken,
+    ): ResponseEntity<ContentResponse> {
+        val query =
+            ContentRequests.ExternalIds.query(
+                request.getParameterValues("provider"),
+                request.getParameterValues("externalId"),
+            )
+        return ok(contents.getByExternalId(query, viewer(authentication)))
+    }
+
+    @PostMapping("/contents/{contentId}/review-decisions", consumes = [MediaType.APPLICATION_JSON_VALUE])
     fun review(
         @PathVariable contentId: String,
         @RequestBody body: JsonNode,
@@ -76,7 +91,7 @@ class ContentController(
         return ok(contents.decideReview(id, decision, key, context(authentication, traceparent)))
     }
 
-    @PatchMapping("/{contentId}", consumes = [MERGE_PATCH])
+    @PatchMapping("/contents/{contentId}", consumes = [MERGE_PATCH])
     fun update(
         @PathVariable contentId: String,
         @RequestBody body: JsonNode,
@@ -121,7 +136,7 @@ data class ContentResponse(
     val description: String?,
     val parentId: String?,
     val tags: List<String>,
-    val externalIds: List<Map<String, String>>,
+    val externalIds: List<ExternalId>,
     val releaseDate: String?,
     val attributes: Map<String, Any>,
     val visibility: String,
@@ -141,7 +156,7 @@ data class ContentResponse(
                 description = content.description,
                 parentId = content.parentId?.toString(),
                 tags = content.tags,
-                externalIds = emptyList(),
+                externalIds = content.externalIds,
                 releaseDate = content.releaseDate?.toString(),
                 attributes = content.attributes.values,
                 visibility = content.visibility.name,

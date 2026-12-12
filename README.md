@@ -46,18 +46,19 @@ Java 25와 Docker가 있는 환경에서 `./gradlew build`를 실행합니다. `
 | --- | --- |
 | `POST /api/v1/contents` (`Idempotency-Key` 필수) | 사용자 토큰과 `content.catalog:write` |
 | `GET /api/v1/contents`, `GET /api/v1/tags` | 사용자 토큰과 `content.catalog:read` |
-| `GET /api/v1/contents/{contentId}` | 사용자 토큰과 `content.catalog:read` |
+| `GET /api/v1/contents/{contentId}`, `GET /api/v1/external-content-ids?provider=…&externalId=…` | 사용자 토큰과 `content.catalog:read` |
 | `PATCH /api/v1/contents/{contentId}` (`application/merge-patch+json`, `If-Match` 선택) | 사용자 토큰과 `content.catalog:write` |
 
 - 등록 직후 `reviewStatus`는 `PENDING`입니다(D-V41-18: 사용자 등록 → 관리자 검수 → 공개). 검수 API와 대기열은 E1-05에서 구현합니다. `visibility` 기본값은 `PUBLIC`입니다.
-- 조회 범위: 등록자 본인과 검수 권한자(`content.review:manage` scope와 MFA)는 모두 볼 수 있습니다. 다른 사용자는 `APPROVED`이면서 `PUBLIC`인 콘텐츠만 볼 수 있습니다. 볼 수 없거나 없는 콘텐츠, 그리고 형식에 맞지 않는 경로 ID는 모두 404 `CONTENT_NOT_FOUND`입니다.
+- 조회 범위: 등록자 본인과 검수 권한자(`content.review:manage` scope와 MFA)는 모두 볼 수 있습니다. 다른 사용자는 `APPROVED`이면서 `PUBLIC`인 콘텐츠만 볼 수 있습니다. 볼 수 없거나 없는 콘텐츠는 두 상세 조회 경로 모두 404 `CONTENT_NOT_FOUND`입니다. 형식이 잘못된 콘텐츠 UUID는 404이고 잘못된 외부 ID 쿼리 파라미터는 400입니다.
 - 수정은 등록자만 할 수 있습니다(Q-09 미확정 부분의 잠정 구현). 볼 수 있지만 남의 콘텐츠이면 403 `AUTH_FORBIDDEN`입니다. 수정해도 검수 상태는 바뀌지 않습니다. `reviewStatus`는 본문에 넣을 수 없습니다(400 `UNKNOWN_PROPERTY`).
 - 실제로 바뀐 필드가 있을 때만 `version`을 1 올리고 `item-updated.v1`을 발행합니다. ETag는 `"<version>"`입니다. `If-Match`가 다르면 412 `PRECONDITION_FAILED`, `*`이면 통과합니다.
 - 카테고리는 `category_key` 외래 키로 연결합니다. 등록하거나 카테고리를 바꿀 때 없는 카테고리는 400 `NOT_FOUND`, 비활성 카테고리는 400 `INACTIVE`(`/categoryKey`)입니다. 카테고리 행을 `FOR SHARE`로 읽으므로 같은 시점의 비활성화와 직렬화됩니다. 이미 등록된 콘텐츠는 카테고리가 비활성이 되어도 그대로 남습니다.
 - 상위 콘텐츠(`parentId`)가 없거나 호출자가 볼 수 없으면 400 `NOT_FOUND`(`/parentId`)입니다. 상위를 바꿀 때는 advisory lock으로 직렬화하고, 새 상위에서 조상 방향으로 올라가며 순환을 검사합니다. 순환이 생기면 409 `CONTENT_PARENT_CYCLE`입니다.
 - 잠금 순서는 항상 계층 advisory lock(본문에 `parentId`가 있을 때) → 콘텐츠 행(`FOR NO KEY UPDATE`) → outbox key lock입니다. 행 잠금을 먼저 잡으면 서로를 상위로 지정하는 두 이동이 외래 키 검사에서 교착됩니다. `FOR NO KEY UPDATE`는 다른 행의 외래 키 검사(`FOR KEY SHARE`)를 막지 않습니다.
 - `Idempotency-Key`는 UUID v7이며 호출자별로 따로 관리합니다. 같은 키와 같은 본문(멤버 순서 무관)으로 다시 요청하면 최초 201 응답(본문, `Location`, ETag)을 그대로 재현합니다. 최초 등록 결과를 키와 함께 저장하므로 그 뒤에 수정되어도 같은 응답이며, 등록 이벤트를 다시 내지 않습니다. 본문이 다르면 422 `IDEMPOTENCY_KEY_MISMATCH`입니다. 동시에 들어온 재시도는 첫 요청의 트랜잭션이 끝날 때까지 기다립니다.
-- 태그는 등록·수정 시 입력 순서와 표기를 유지합니다. PATCH의 `tags` 배열은 기존 배열을 대체하며 빈 배열은 태그를 모두 제거합니다. 외부 식별자는 빈 배열만 지원합니다.
+- 태그는 등록·수정 시 입력 순서와 표기를 유지합니다. PATCH의 `tags` 배열은 기존 배열을 대체하며 빈 배열은 태그를 모두 제거합니다.
+- 외부 식별자는 등록·수정 본문의 `externalIds`에 `{provider, id}` 형태로 최대 10개를 받습니다. PATCH에서 생략하면 기존 배열을 유지하고 빈 배열을 보내면 모두 해제합니다. 중복된 조합은 409 `CONTENT_EXTERNAL_ID_EXISTS`입니다. 제공자 API 호출은 없습니다.
 - 검색은 내 콘텐츠와 승인된 공개 콘텐츠를 조회하며, `mine=true`이면 내 콘텐츠만 조회합니다. 제목·원제는 대소문자를 구분하지 않고 부분 일치하며, 기본 관련도는 완전 일치, 접두 일치, 부분 일치 순입니다. 태그 자동완성은 호출자가 조회 가능한 콘텐츠의 태그만 표기 그대로 접두 일치시키고 사용 수 내림차순으로 반환합니다.
 - 상세 조회·수정·검색 응답은 호출자가 볼 수 없는 상위 콘텐츠의 `parentId`를 `null`로 반환합니다.
 - `attributes`는 RFC 7396에 따라 키별로 추가하거나 교체합니다. 계약 스키마가 null 값을 허용하지 않으므로 키를 삭제할 수는 없습니다. 숫자는 정규화하여 비교하므로 `12`와 `12.0`은 같은 값입니다. 병합 결과가 50개를 넘으면 400 `MAX_PROPERTIES`(`/attributes`)이고 아무것도 바뀌지 않습니다.
@@ -86,9 +87,8 @@ Java 25와 Docker가 있는 환경에서 `./gradlew build`를 실행합니다. `
 | 패키지 | 상태 |
 | --- | --- |
 | `category` | 구현 |
-| `catalog` | 구현(등록·조회·수정·검색, 이벤트 생성 경계) |
+| `catalog` | 구현(등록·조회·수정·검색, 외부 식별자, 이벤트 생성 경계) |
 | `tag` | 구현(태그 자동완성) |
-| `external` | 예약(외부 식별자) |
 | `shared.domain` | 실패 유형, 페이지, UUID v7 |
 | `shared.event` | CloudEvent 생성, outbox, Kafka 릴레이 |
 | `shared.web` | JWT 검증·권한, RFC 9457 Problem 응답 |

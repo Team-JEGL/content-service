@@ -337,8 +337,8 @@ class ContentApiTest
             assertFieldError(patch(id, """{"categoryKey":null}"""), "/categoryKey", "TYPE")
             assertFieldError(patch(id, """{"attributes":null}"""), "/attributes", "TYPE")
             assertFieldError(patch(id, """{"attributes":{"note":null}}"""), "/attributes/note", "TYPE")
-            val externalIds = patch(id, """{"externalIds":[{"provider":"tmdb","id":"1"}]}""")
-            assertFieldError(externalIds, "/externalIds", "UNSUPPORTED")
+            val externalIds = patch(id, """{"externalIds":[{"provider":"tmdb","id":""}]}""")
+            assertFieldError(externalIds, "/externalIds/0/id", "LENGTH")
             assertFieldError(patch(id, "[]"), "", "TYPE")
             assertThat(events(id)).hasSize(1)
         }

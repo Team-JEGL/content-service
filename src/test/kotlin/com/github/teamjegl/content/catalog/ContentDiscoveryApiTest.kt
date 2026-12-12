@@ -125,6 +125,121 @@ class ContentDiscoveryApiTest
             assertThat(json.readTree(visible.body()).path("parentId").asText()).isEqualTo(parent)
         }
 
+        @Test
+        fun `external lookup matches detail visibility and masks a hidden parent`() {
+            val parent = created("""{"categoryKey":"movie","title":"hidden parent"}""")
+            val externalId = newId()
+            val path = externalLookup(externalId.toString())
+            val id =
+                created(
+                    """{"categoryKey":"movie","title":"child","parentId":"$parent",
+                    "externalIds":[{"provider":"sample","id":"$externalId"}]}""",
+                )
+            val hidden = call("GET", path, other)
+            val missing = call("GET", externalLookup(newId().toString()), other)
+            assertThat(hidden.statusCode()).isEqualTo(404)
+            assertThat(missing.statusCode()).isEqualTo(404)
+            assertThat(json.readTree(hidden.body()).path("code").asText()).isEqualTo("CONTENT_NOT_FOUND")
+            assertThat(json.readTree(hidden.body()).path("code")).isEqualTo(json.readTree(missing.body()).path("code"))
+            assertThat(call("GET", path, owner).statusCode()).isEqualTo(200)
+            assertThat(call("GET", path, reviewer).statusCode()).isEqualTo(200)
+            assertThat(call("GET", path, null).statusCode()).isEqualTo(401)
+            assertThat(call("GET", path, MockIssuer.user("content.catalog:write")).statusCode()).isEqualTo(403)
+            assertThat(call("GET", externalLookup(externalId.toString(), "A"), other).statusCode()).isEqualTo(400)
+            assertThat(review(id, "APPROVE").statusCode()).isEqualTo(200)
+            val visible = call("GET", path, other)
+            assertThat(visible.statusCode()).isEqualTo(200)
+            assertThat(OpenApiContract.violations("Content", visible.body())).isEmpty()
+            val detail = call("GET", "/api/v1/contents/$id", other)
+            assertThat(json.readTree(visible.body())).isEqualTo(json.readTree(detail.body()))
+            assertThat(json.readTree(visible.body()).path("parentId").isNull).isTrue()
+            assertThat(patch(id, """{"visibility":"PRIVATE"}""").statusCode()).isEqualTo(200)
+            assertThat(call("GET", path, other).statusCode()).isEqualTo(404)
+        }
+
+        @Test
+        fun `external identifier replacements are atomic and registration snapshots retain original ids`() {
+            val first = newId()
+            val second = newId()
+            val firstValue = """{"provider":"sample","id":"$first"}"""
+            val secondValue = """{"provider":"sample","id":"$second"}"""
+            val key = newId().toString()
+            val request = """{"categoryKey":"movie","title":"first","externalIds":[$firstValue]}"""
+            val registration = register(request, key = key)
+            assertThat(registration.statusCode()).describedAs(registration.body()).isEqualTo(201)
+            val original = json.readTree(registration.body())
+            val id = original.path("contentId").asText()
+            val duplicate = register(request, token = other)
+            assertThat(duplicate.statusCode()).isEqualTo(409)
+            assertThat(duplicate.body()).contains("CONTENT_EXTERNAL_ID_EXISTS")
+            val otherId = created("""{"categoryKey":"movie","title":"second","externalIds":[$secondValue]}""")
+            val rejected = patch(id, """{"title":"changed","externalIds":[$secondValue]}""")
+            assertThat(rejected.statusCode()).isEqualTo(409)
+            assertThat(rejected.body()).contains("CONTENT_EXTERNAL_ID_EXISTS")
+            assertThat(events(id)).hasSize(1)
+            val firstPath = externalLookup(first.toString())
+            assertThat(json.readTree(call("GET", firstPath, owner).body())).isEqualTo(original)
+            assertThat(patch(otherId, """{"externalIds":[]}""").statusCode()).isEqualTo(200)
+            val replacement = patch(id, """{"externalIds":[$secondValue]}""")
+            assertThat(replacement.statusCode()).isEqualTo(200)
+            assertThat(replacement.headers().firstValue("ETag")).hasValue("\"2\"")
+            assertThat(events(id).last().at("/data/changedFields/0").asText()).isEqualTo("externalIds")
+            assertThat(call("GET", firstPath, owner).statusCode()).isEqualTo(404)
+            assertThat(call("GET", externalLookup(second.toString()), owner).statusCode()).isEqualTo(200)
+            assertThat(json.readTree(register(request, key = key).body())).isEqualTo(original)
+        }
+
+        @Test
+        fun `external lookup decodes query values exactly once over HTTP`() {
+            val id =
+                created(
+                    """{"categoryKey":"movie","title":"opaque IDs","externalIds":[
+                       {"provider":"sample","id":"catalog/42"},{"provider":"sample","id":"100%"},
+                       {"provider":"sample","id":"한글+&="}]}""",
+                )
+            val literal =
+                created(
+                    """{"categoryKey":"movie","title":"literal percent",
+                       "externalIds":[{"provider":"sample","id":"catalog%2F42"}]}""",
+                )
+            val encodedIds =
+                mapOf(
+                    "catalog%2F42" to id,
+                    "catalog/42" to id,
+                    "100%25" to id,
+                    "catalog%252F42" to literal,
+                    "%ED%95%9C%EA%B8%80%2B%26%3D" to id,
+                )
+            for ((encoded, expected) in encodedIds) {
+                val response = call("GET", externalLookup(encoded), owner)
+                assertThat(response.statusCode()).describedAs(response.body()).isEqualTo(200)
+                assertThat(json.readTree(response.body()).path("contentId").asText()).isEqualTo(expected)
+            }
+            val wrongValue = call("GET", externalLookup("100%2525"), owner)
+            assertThat(wrongValue.statusCode()).isEqualTo(404)
+            assertThat(call("GET", "/api/v1/external-content-ids/sample/catalog", owner).statusCode()).isEqualTo(403)
+            for (query in listOf("provider=sample", "externalId=catalog%2F42", "provider=sample&externalId=")) {
+                assertThat(call("GET", "/api/v1/external-content-ids?$query", owner).statusCode()).isEqualTo(400)
+            }
+            val repeated =
+                mapOf(
+                    "provider=sample&provider=sample&externalId=catalog%2F42" to "#/query/provider",
+                    "provider=sample&externalId=catalog&externalId=42" to "#/query/externalId",
+                )
+            for ((query, pointer) in repeated) {
+                val response = call("GET", "/api/v1/external-content-ids?$query", owner)
+                assertThat(response.statusCode()).describedAs(response.body()).isEqualTo(400)
+                val errors = json.readTree(response.body()).path("errors")
+                assertThat(errors.map { it.path("pointer").asText() to it.path("code").asText() })
+                    .containsExactly(pointer to "DUPLICATE")
+            }
+        }
+
+        private fun externalLookup(
+            encodedId: String,
+            provider: String = "sample",
+        ) = "/api/v1/external-content-ids?provider=$provider&externalId=$encodedId"
+
         private fun created(body: String): String {
             val response = register(body)
             assertThat(response.statusCode()).describedAs(response.body()).isEqualTo(201)

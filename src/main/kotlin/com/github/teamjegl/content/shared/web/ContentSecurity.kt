@@ -85,8 +85,13 @@ class ContentSecurity(
                 val review = access(REVIEW_MANAGE, admin = true)
                 it.requestMatchers(HttpMethod.GET, "/api/v1/categories").access(read)
                 it
-                    .requestMatchers(HttpMethod.GET, "/api/v1/contents", "/api/v1/contents/*", "/api/v1/tags")
-                    .access(read)
+                    .requestMatchers(
+                        HttpMethod.GET,
+                        "/api/v1/contents",
+                        "/api/v1/contents/*",
+                        "/api/v1/tags",
+                        "/api/v1/external-content-ids",
+                    ).access(read)
                 it.requestMatchers(HttpMethod.POST, "/api/v1/contents").access(write)
                 it.requestMatchers(HttpMethod.PATCH, "/api/v1/contents/*").access(write)
                 it.requestMatchers(HttpMethod.POST, "/api/v1/categories").access(manage)

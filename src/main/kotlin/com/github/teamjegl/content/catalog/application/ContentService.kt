@@ -3,6 +3,7 @@ package com.github.teamjegl.content.catalog.application
 import com.github.teamjegl.content.catalog.domain.Content
 import com.github.teamjegl.content.catalog.domain.ContentChange
 import com.github.teamjegl.content.catalog.domain.ContentDraft
+import com.github.teamjegl.content.catalog.domain.ExternalId
 import com.github.teamjegl.content.catalog.domain.ReviewStatus
 import com.github.teamjegl.content.catalog.domain.Viewer
 import com.github.teamjegl.content.category.domain.CategoryKey
@@ -45,7 +46,10 @@ interface ContentStore {
 
     fun insert(content: Content)
 
-    fun update(content: Content)
+    fun update(
+        content: Content,
+        previousExternalIds: List<ExternalId> = content.externalIds,
+    )
 
     /** Serializes parent changes until the transaction ends, so concurrent moves cannot form a cycle. */
     fun lockHierarchy()
@@ -107,8 +111,19 @@ class ContentService(
     fun get(
         id: UUID,
         viewer: Viewer,
+    ): Content = visibleDetail(store.find(id), viewer)
+
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    fun getByExternalId(
+        externalId: ExternalId,
+        viewer: Viewer,
+    ): Content = visibleDetail(searchStore.findByExternalId(externalId), viewer)
+
+    private fun visibleDetail(
+        found: Content?,
+        viewer: Viewer,
     ): Content {
-        val content = store.find(id)?.takeIf { it.visibleTo(viewer) } ?: throw notFound()
+        val content = found?.takeIf { it.visibleTo(viewer) } ?: throw notFound()
         return maskParents(listOf(content), viewer).single()
     }
 
@@ -154,7 +169,7 @@ class ContentService(
         replay(claim)?.let { return Registration.Replayed(it) }
         requireUsableCategory(draft.categoryKey)
         draft.parentId?.let { requireVisibleParent(it, context.viewer) }
-        val content = Content.register(claim.contentId, draft, registrant, now())
+        val content = Content.register(claim.contentId, draft, registrant, clock.writeTime())
         store.insert(content)
         store.recordResult(claim, content)
         outbox.append(CatalogEvents.registered(content, traceparent = context.traceparent))
@@ -176,7 +191,7 @@ class ContentService(
         replay(claim)?.let { return it }
 
         val current = store.lock(id) ?: throw notFound()
-        val decided = current.decideReview(decision, now())
+        val decided = current.decideReview(decision, clock.writeTime())
         store.update(decided)
         store.recordResult(claim, decided)
         val traceparent = context.traceparent
@@ -215,9 +230,9 @@ class ContentService(
         }
         val parent = change.parentId?.value
         if (parent != null && parent != current.parentId) requireAcyclicParent(id, parent, context.viewer)
-        val update = current.update(change, now())
+        val update = current.update(change, clock.writeTime())
         if (update != null) {
-            store.update(update.content)
+            store.update(update.content, current.externalIds)
             outbox.append(CatalogEvents.updated(update.content, update.changed, traceparent = context.traceparent))
         }
         return maskParents(listOf(update?.content ?: current), context.viewer).single()
@@ -274,15 +289,15 @@ class ContentService(
         if (store.find(id)?.visibleTo(viewer) != true) throw InvalidInput("/parentId", "NOT_FOUND")
     }
 
-    private fun notFound() = ResourceNotFound(NOT_FOUND)
-
-    private fun now() = clock.instant().truncatedTo(ChronoUnit.MILLIS)
-
     companion object {
         const val NOT_FOUND = "CONTENT_NOT_FOUND"
         const val PARENT_CYCLE = "CONTENT_PARENT_CYCLE"
     }
 }
+
+private fun Clock.writeTime() = instant().truncatedTo(ChronoUnit.MILLIS)
+
+private fun notFound() = ResourceNotFound(ContentService.NOT_FOUND)
 
 /** Strong entity tags derived from the content version: `"<version>"`. */
 object ETags {
