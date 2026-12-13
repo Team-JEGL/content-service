@@ -80,7 +80,7 @@ Java 25와 Docker가 있는 환경에서 `./gradlew build`를 실행합니다. `
 - 후기는 사용자당 콘텐츠 하나에 삭제되지 않은 1개입니다. 이미 있으면 409 `CONTENT_REVIEW_EXISTS`입니다. 본문은 1~2000 코드 포인트입니다.
 - 후기 수정·삭제는 작성자만 기한·횟수 제한 없이 할 수 있습니다. 볼 수 있는 다른 사용자의 활성 후기는 403 `AUTH_FORBIDDEN`, 없거나 삭제된 후기는 404 `CONTENT_REVIEW_NOT_FOUND`입니다. 본문과 공개 범위가 같은 수정은 버전과 이벤트를 만들지 않습니다. 이미 삭제한 자기 후기를 다시 삭제하면 204입니다. 삭제는 행을 남기고(`deleted_at`) 버전을 올립니다. 삭제 뒤 다시 쓰면 새 `reviewId`입니다.
 - 후기 목록은 작성 시각 내림차순(같으면 `reviewId` 내림차순) Offset 페이지이며 작성자 `PrincipalRef`를 포함합니다. 집계는 조회 가능한 후기만 셉니다.
-- 후기 공개 범위는 기본값 `PUBLIC`, `FOLLOWERS`, `PRIVATE`입니다. 연동 전에는 `FOLLOWERS`와 `PRIVATE`을 작성자에게만 표시합니다.
+- 후기 공개 범위는 기본값 `PUBLIC`, `FOLLOWERS`, `PRIVATE`입니다. `PRIVATE`은 작성자만 볼 수 있습니다. `FOLLOWERS`도 임시 제한으로 작성자에게만 표시하며 현재 차단 필터는 적용되지 않습니다. 팔로워 조회와 양방향 차단 필터는 Social v2 관계 조회 모델 후속 PR에서 연동합니다.
 - Social 연동은 `social.relationship.events`의 팔로우 생성·삭제와 차단 생성·삭제를 버전별로 반영하는 조회 모델을 제안합니다. 승인된 팔로우와 양방향 차단을 후기 상세·목록·집계에 적용하고 초기 스냅샷과 이벤트 재생 절차를 계약으로 정해야 합니다.
 - 신고와 숨김은 E7에서 연동합니다. 스키마에 `hidden_at`을 예약했습니다.
 
@@ -94,7 +94,7 @@ Java 25와 Docker가 있는 환경에서 `./gradlew build`를 실행합니다. `
 | `content.preference.review-updated.v1` | `reviewId` | 본문 또는 공개 범위가 실제로 바뀜 |
 | `content.preference.review-deleted.v1` | `reviewId` | 후기 삭제 |
 
-후기 이벤트에는 `data.visibility`가 필수입니다. 후기 본문은 이벤트에 넣지 않습니다. 소비자는 공개 규칙이 적용되는 API로 읽습니다.
+새 선호 이벤트는 v1부터 `data.version`이 필수입니다. 후기 이벤트에는 `data.visibility`가 필수입니다. 후기 본문은 이벤트에 넣지 않습니다. 소비자는 공개 규칙이 적용되는 API로 읽습니다.
 
 ## 이벤트와 Outbox
 

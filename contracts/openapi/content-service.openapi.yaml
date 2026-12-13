@@ -800,6 +800,10 @@ paths:
       responses:
         "200":
           description: 수정된 후기
+          headers:
+            ETag:
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -1344,7 +1348,8 @@ components:
       enum: [PUBLIC, FOLLOWERS, PRIVATE]
       description: |
         PUBLIC은 공개, PRIVATE은 작성자 전용이다. FOLLOWERS는 작성자와 승인된 팔로워 대상이며 양방향 차단을 적용한다.
-        Social 연동 전에는 FOLLOWERS를 작성자에게만 표시하고 차단 필터는 적용되지 않는다.
+        임시 제한으로 FOLLOWERS는 작성자에게만 표시하며 현재 차단 필터는 적용되지 않는다.
+        팔로워 조회와 양방향 차단 필터는 Social v2 관계 조회 모델 후속 PR에서 연동한다.
     UserReview:
       type: object
       description: E4-01. 사용자 후기(검수 `ReviewDecision`과 다르다)
