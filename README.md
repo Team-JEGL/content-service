@@ -13,7 +13,7 @@ Java 25와 Docker가 있는 환경에서 `./gradlew build`를 실행합니다. `
 | 경로 | 내용 |
 | --- | --- |
 | `contracts/openapi/content-service.openapi.yaml` | 0.1.0-draft 전체. 이 저장소는 그중 카테고리 API와 콘텐츠 등록·조회·수정을 구현했습니다 |
-| `contracts/events/` | `content.catalog.events` 4종 스키마·예시, 봉투 1.1.0, PrincipalRef 1.0.0 |
+| `contracts/events/` | `content.catalog.events` 4종 스키마·예시, E4-01 잠정 `content.preference.events` 5종, 봉투 1.1.0, PrincipalRef 1.0.0 |
 
 ## Category (E1-04 첫 단위)
 
@@ -63,6 +63,36 @@ Java 25와 Docker가 있는 환경에서 `./gradlew build`를 실행합니다. `
 - 상세 조회·수정·검색 응답은 호출자가 볼 수 없는 상위 콘텐츠의 `parentId`를 `null`로 반환합니다.
 - `attributes`는 RFC 7396에 따라 키별로 추가하거나 교체합니다. 계약 스키마가 null 값을 허용하지 않으므로 키를 삭제할 수는 없습니다. 숫자는 정규화하여 비교하므로 `12`와 `12.0`은 같은 값입니다. 병합 결과가 50개를 넘으면 400 `MAX_PROPERTIES`(`/attributes`)이고 아무것도 바뀌지 않습니다.
 
+## 좋아요·후기 (E4-01, 잠정 계약)
+
+ai-team 계약에는 아직 E4-01 API와 `content.preference.events` 스키마가 없습니다. EVENT_CONTRACT_PLAN 5장에는 rating·ranking·collection 후보 이름만 있습니다. 그래서 이 저장소의 OpenAPI 사본과 이벤트 스키마에 `E4-01 잠정`으로 먼저 추가했고, 계약 리뷰에서 확정합니다. 계약이 정하지 않은 정책은 아래처럼 가장 좁게 구현했으며 미결 질문으로 남깁니다.
+
+| API | 호출 권한 |
+| --- | --- |
+| `GET /api/v1/contents/{contentId}/like` | 사용자 토큰과 `content.catalog:read` |
+| `PUT`·`DELETE /api/v1/contents/{contentId}/like` | 사용자 토큰과 `content.catalog:write` |
+| `GET /api/v1/contents/{contentId}/reviews?page&size`, `GET …/reviews/{reviewId}` | 사용자 토큰과 `content.catalog:read` |
+| `POST …/reviews`, `PATCH …/reviews/{reviewId}` (`application/merge-patch+json`, `If-Match` 선택), `DELETE …/reviews/{reviewId}` | 사용자 토큰과 `content.catalog:write` |
+
+- 대상은 호출자가 볼 수 있고 `APPROVED`인 콘텐츠입니다. 볼 수 없으면 404 `CONTENT_NOT_FOUND`, 볼 수 있지만 승인 전(본인의 PENDING·REJECTED)이면 409 `CONTENT_NOT_APPROVED`입니다. 승인된 콘텐츠는 다른 검수 상태로 돌아가지 않습니다(E1-05).
+- 좋아요는 사용자당 콘텐츠 하나에 1개입니다. `PUT`과 `DELETE`는 멱등이며 둘 다 `{contentId, liked, likeCount}`를 돌려줍니다. 상태가 실제로 바뀔 때만 버전을 올리고 이벤트를 남깁니다. 같은 사용자의 동시 요청도 좋아요 1개와 이벤트 1건만 남깁니다(`ON CONFLICT` 뒤 행 잠금).
+- 좋아요 행은 취소 뒤에도 남습니다. 다시 좋아요를 누르면 같은 `likeId`를 쓰고 버전을 이어서 올립니다(E1-D09).
+- 후기는 사용자당 콘텐츠 하나에 삭제되지 않은 1개입니다. 이미 있으면 409 `CONTENT_REVIEW_EXISTS`입니다. 본문은 1~2000 코드 포인트이며 상한은 잠정값입니다.
+- 후기 수정·삭제는 작성자만 할 수 있습니다. 다른 사용자의 살아 있는 후기는 403 `AUTH_FORBIDDEN`, 없거나 삭제된 후기는 404 `CONTENT_REVIEW_NOT_FOUND`입니다. 본문이 같은 수정은 버전과 이벤트를 만들지 않습니다. 이미 삭제한 자기 후기를 다시 삭제하면 204입니다. 삭제는 행을 남기고(`deleted_at`) 버전을 올립니다. 삭제 뒤 다시 쓰면 새 `reviewId`입니다.
+- 후기 목록은 작성 시각 내림차순(같으면 `reviewId` 내림차순) Offset 페이지이며 작성자 `PrincipalRef`를 포함합니다.
+
+`content.preference.events`(E1-D09 v2 규칙, `data.version` 필수, D-V41-25 전달 규칙):
+
+| type | 파티션 키 | 발행 시점 |
+| --- | --- | --- |
+| `content.preference.like-added.v1` | `likeId` | 좋아요가 실제로 생김 |
+| `content.preference.like-removed.v1` | `likeId` | 좋아요가 실제로 취소됨 |
+| `content.preference.review-created.v1` | `reviewId` | 후기 작성(version 1) |
+| `content.preference.review-updated.v1` | `reviewId` | 본문이 실제로 바뀜 |
+| `content.preference.review-deleted.v1` | `reviewId` | 후기 삭제 |
+
+후기 본문은 이벤트에 넣지 않습니다. 소비자는 공개 규칙이 적용되는 API로 읽습니다.
+
 ## 이벤트와 Outbox
 
 `content.catalog.events` 계약에는 카테고리 이벤트가 없으므로 카테고리 변경은 이벤트를 남기지 않습니다. 콘텐츠 등록은 `item-registered.v1`, 실제 변경이 있는 수정은 `item-updated.v1`을 같은 트랜잭션에서 outbox에 남깁니다.
@@ -89,6 +119,7 @@ Java 25와 Docker가 있는 환경에서 `./gradlew build`를 실행합니다. `
 | `category` | 구현 |
 | `catalog` | 구현(등록·조회·수정·검색, 외부 식별자, 이벤트 생성 경계) |
 | `tag` | 구현(태그 자동완성) |
+| `preference` | E4-01 좋아요·후기(잠정 계약) |
 | `shared.domain` | 실패 유형, 페이지, UUID v7 |
 | `shared.event` | CloudEvent 생성, outbox, Kafka 릴레이 |
 | `shared.web` | JWT 검증·권한, RFC 9457 Problem 응답 |
