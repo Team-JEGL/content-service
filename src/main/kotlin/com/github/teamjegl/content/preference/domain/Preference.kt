@@ -49,6 +49,8 @@ data class LikeState(
     val likeCount: Long,
 )
 
+enum class ReviewVisibility { PUBLIC, FOLLOWERS, PRIVATE }
+
 /**
  * A user's review (후기) of one content item (E4-01). A user has at most one live review per content item. Deleting
  * keeps the row with [deletedAt] set, so the last version survives; a later review by the same user is a new review
@@ -63,6 +65,7 @@ data class ContentReview(
     val createdAt: Instant,
     val updatedAt: Instant,
     val deletedAt: Instant? = null,
+    val visibility: ReviewVisibility = ReviewVisibility.PUBLIC,
 ) {
     init {
         require(ReviewText.violation(body) == null) { "Invalid review body" }
@@ -71,14 +74,22 @@ data class ContentReview(
 
     val deleted: Boolean get() = deletedAt != null
 
-    /** Null when the body does not change: no new version and no event. */
+    fun visibleTo(viewerId: UUID): Boolean = authorId == viewerId || visibility == ReviewVisibility.PUBLIC
+
+    /** Null when neither field changes. */
     fun edit(
         newBody: String,
         now: Instant,
+        newVisibility: ReviewVisibility = visibility,
     ): ContentReview? {
         check(!deleted) { "A deleted review cannot be edited" }
-        if (newBody == body) return null
-        return copy(body = newBody, version = version + 1, updatedAt = maxOf(updatedAt, now))
+        if (newBody == body && newVisibility == visibility) return null
+        return copy(
+            body = newBody,
+            visibility = newVisibility,
+            version = version + 1,
+            updatedAt = maxOf(updatedAt, now),
+        )
     }
 
     fun delete(now: Instant): ContentReview {
@@ -94,11 +105,21 @@ data class ContentReview(
             authorId: UUID,
             body: String,
             now: Instant,
-        ) = ContentReview(reviewId, contentId, authorId, body, version = 1, createdAt = now, updatedAt = now)
+            visibility: ReviewVisibility = ReviewVisibility.PUBLIC,
+        ) = ContentReview(
+            reviewId,
+            contentId,
+            authorId,
+            body,
+            version = 1,
+            createdAt = now,
+            updatedAt = now,
+            visibility = visibility,
+        )
     }
 }
 
-/** Review text rules. The length limit is provisional: no contract states one yet (E4-01 open question). */
+/** Review text rules. */
 object ReviewText {
     const val MAX = 2000
 

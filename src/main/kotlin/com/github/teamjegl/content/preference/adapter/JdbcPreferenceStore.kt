@@ -4,6 +4,7 @@ import com.github.teamjegl.content.preference.application.PreferenceStore
 import com.github.teamjegl.content.preference.domain.ContentLike
 import com.github.teamjegl.content.preference.domain.ContentReview
 import com.github.teamjegl.content.preference.domain.LikeState
+import com.github.teamjegl.content.preference.domain.ReviewVisibility
 import com.github.teamjegl.content.shared.domain.Page
 import com.github.teamjegl.content.shared.domain.PageRequest
 import org.springframework.jdbc.core.simple.JdbcClient
@@ -57,15 +58,17 @@ class JdbcPreferenceStore(
     override fun likeState(
         contentId: UUID,
         userId: UUID,
+        ownOnly: Boolean,
     ): LikeState =
         db
             .sql(
                 """
                 SELECT count(*) AS total, coalesce(bool_or(user_id = :userId), false) AS liked
-                FROM content_like WHERE content_id = :contentId AND active
+                FROM content_like WHERE content_id = :contentId AND active AND (NOT :ownOnly OR user_id = :userId)
                 """.trimIndent(),
             ).param("contentId", contentId)
             .param("userId", userId)
+            .param("ownOnly", ownOnly)
             .query { row, _ -> LikeState(contentId, row.getBoolean("liked"), row.getLong("total")) }
             .single()
 
@@ -74,8 +77,8 @@ class JdbcPreferenceStore(
             .sql(
                 """
                 INSERT INTO content_user_review
-                    (id, content_id, author_id, body, version, created_at, updated_at, deleted_at)
-                VALUES (:id, :contentId, :authorId, :body, :version, :createdAt, :updatedAt, :deletedAt)
+                    (id, content_id, author_id, body, visibility, version, created_at, updated_at, deleted_at)
+                VALUES (:id, :contentId, :authorId, :body, :visibility, :version, :createdAt, :updatedAt, :deletedAt)
                 ON CONFLICT (content_id, author_id) WHERE deleted_at IS NULL DO NOTHING
                 """.trimIndent(),
             ).bindReview(review)
@@ -102,7 +105,8 @@ class JdbcPreferenceStore(
                 .sql(
                     """
                     UPDATE content_user_review
-                    SET body = :body, version = :version, updated_at = :updatedAt, deleted_at = :deletedAt
+                    SET body = :body, visibility = :visibility, version = :version,
+                        updated_at = :updatedAt, deleted_at = :deletedAt
                     WHERE id = :id AND content_id = :contentId AND author_id = :authorId
                     """.trimIndent(),
                 ).bindReview(review)
@@ -113,11 +117,20 @@ class JdbcPreferenceStore(
     override fun reviews(
         contentId: UUID,
         page: PageRequest,
+        viewerId: UUID,
+        ownOnly: Boolean,
     ): Page<ContentReview> {
+        val filter =
+            """
+            content_id = :contentId AND deleted_at IS NULL
+            AND (author_id = :viewerId OR (NOT :ownOnly AND visibility = 'PUBLIC'))
+            """.trimIndent()
         val total =
             db
-                .sql("SELECT count(*) FROM content_user_review WHERE content_id = ? AND deleted_at IS NULL")
-                .param(contentId)
+                .sql("SELECT count(*) FROM content_user_review WHERE $filter")
+                .param("contentId", contentId)
+                .param("viewerId", viewerId)
+                .param("ownOnly", ownOnly)
                 .query(Long::class.java)
                 .single()
         val items =
@@ -125,11 +138,13 @@ class JdbcPreferenceStore(
                 .sql(
                     """
                     SELECT $REVIEW_COLUMNS FROM content_user_review
-                    WHERE content_id = :contentId AND deleted_at IS NULL
+                    WHERE $filter
                     ORDER BY created_at DESC, id DESC
                     LIMIT :limit OFFSET :offset
                     """.trimIndent(),
                 ).param("contentId", contentId)
+                .param("viewerId", viewerId)
+                .param("ownOnly", ownOnly)
                 .param("limit", page.size)
                 .param("offset", page.offset)
                 .query { row, _ -> review(row) }
@@ -150,6 +165,7 @@ class JdbcPreferenceStore(
             .param("contentId", review.contentId)
             .param("authorId", review.authorId)
             .param("body", review.body)
+            .param("visibility", review.visibility.name)
             .param("version", review.version)
             .param("createdAt", review.createdAt.utc())
             .param("updatedAt", review.updatedAt.utc())
@@ -171,6 +187,7 @@ class JdbcPreferenceStore(
             contentId = row.getObject("content_id", UUID::class.java),
             authorId = row.getObject("author_id", UUID::class.java),
             body = row.getString("body"),
+            visibility = ReviewVisibility.valueOf(row.getString("visibility")),
             version = row.getInt("version"),
             createdAt = row.instant("created_at")!!,
             updatedAt = row.instant("updated_at")!!,
@@ -179,7 +196,8 @@ class JdbcPreferenceStore(
 
     private companion object {
         const val LIKE_COLUMNS = "like_id, content_id, user_id, active, version, changed_at"
-        const val REVIEW_COLUMNS = "id, content_id, author_id, body, version, created_at, updated_at, deleted_at"
+        const val REVIEW_COLUMNS =
+            "id, content_id, author_id, body, visibility, version, created_at, updated_at, deleted_at"
     }
 }
 

@@ -12,6 +12,7 @@ import com.github.teamjegl.content.preference.application.PreferenceService
 import com.github.teamjegl.content.preference.domain.ContentReview
 import com.github.teamjegl.content.preference.domain.LikeState
 import com.github.teamjegl.content.preference.domain.ReviewText
+import com.github.teamjegl.content.preference.domain.ReviewVisibility
 import com.github.teamjegl.content.shared.domain.PageRequest
 import com.github.teamjegl.content.shared.domain.ResourceNotFound
 import com.github.teamjegl.content.shared.domain.isUuid7
@@ -91,8 +92,14 @@ class PreferenceController(
         authentication: JwtAuthenticationToken,
     ): ResponseEntity<ReviewResponse> {
         val id = contentPath(contentId)
-        val text = ReviewRequests.body(body, requireBody = true)
-        val review = preferences.writeReview(id, text, context(authentication, traceparent))
+        val request = ReviewRequests.read(body, requireBody = true)
+        val review =
+            preferences.writeReview(
+                id,
+                checkNotNull(request.body),
+                request.visibility ?: ReviewVisibility.PUBLIC,
+                context(authentication, traceparent),
+            )
         return ResponseEntity
             .created(URI.create("/api/v1/contents/$id/reviews/${review.reviewId}"))
             .eTag(ETags.of(review.version))
@@ -120,8 +127,17 @@ class PreferenceController(
     ): ResponseEntity<ReviewResponse> {
         val content = contentPath(contentId)
         val review = reviewPath(reviewId)
-        val text = ReviewRequests.body(body, requireBody = false)
-        return ok(preferences.editReview(content, review, text, ifMatch, context(authentication, traceparent)))
+        val request = ReviewRequests.read(body, requireBody = false)
+        val edited =
+            preferences.editReview(
+                content,
+                review,
+                request.body,
+                request.visibility,
+                ifMatch,
+                context(authentication, traceparent),
+            )
+        return ok(edited)
     }
 
     @DeleteMapping("/reviews/{reviewId}")
@@ -166,14 +182,19 @@ class PreferenceController(
     }
 }
 
-/** Strict reader of ReviewCreate and ReviewPatch: one required `body` member, no other members. */
-internal object ReviewRequests {
-    private val fields = setOf("body")
+internal data class ReviewRequest(
+    val body: String?,
+    val visibility: ReviewVisibility?,
+)
 
-    fun body(
+/** Strict reader of review create and patch documents. */
+internal object ReviewRequests {
+    private val fields = setOf("body", "visibility")
+
+    fun read(
         document: JsonNode,
         requireBody: Boolean,
-    ): String {
+    ): ReviewRequest {
         val errors = ContentRequests.Errors()
         errors.document(document, requireMembers = !requireBody, allowed = fields)
         val node = document.takeIf { it.isObject }?.get("body")
@@ -184,8 +205,24 @@ internal object ReviewRequests {
                 !node.isString -> errors.fail("/body", "TYPE")
                 else -> node.stringValue().also { checkText(it, errors) }
             }
+        val visibilityNode = document.takeIf { it.isObject }?.get("visibility")
+        val visibility =
+            when {
+                visibilityNode == null -> {
+                    null
+                }
+
+                !visibilityNode.isString -> {
+                    errors.fail("/visibility", "TYPE")
+                }
+
+                else -> {
+                    ReviewVisibility.entries.firstOrNull { it.name == visibilityNode.stringValue() }
+                        ?: errors.fail("/visibility", "ENUM")
+                }
+            }
         errors.throwIfAny()
-        return checkNotNull(text)
+        return ReviewRequest(text, visibility)
     }
 
     private fun checkText(
@@ -211,6 +248,7 @@ data class ReviewResponse(
     val contentId: String,
     val author: Map<String, String>,
     val body: String,
+    val visibility: ReviewVisibility,
     val version: Int,
     val createdAt: String,
     val updatedAt: String,
@@ -222,6 +260,7 @@ data class ReviewResponse(
                 contentId = review.contentId.toString(),
                 author = linkedMapOf("type" to PrincipalType.USER.name, "id" to review.authorId.toString()),
                 body = review.body,
+                visibility = review.visibility,
                 version = review.version,
                 createdAt = review.createdAt.toString(),
                 updatedAt = review.updatedAt.toString(),

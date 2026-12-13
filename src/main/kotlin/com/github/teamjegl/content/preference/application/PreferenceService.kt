@@ -6,9 +6,11 @@ import com.github.teamjegl.content.catalog.application.ETags
 import com.github.teamjegl.content.catalog.application.WriteContext
 import com.github.teamjegl.content.catalog.domain.ReviewStatus
 import com.github.teamjegl.content.catalog.domain.Viewer
+import com.github.teamjegl.content.catalog.domain.Visibility
 import com.github.teamjegl.content.preference.domain.ContentLike
 import com.github.teamjegl.content.preference.domain.ContentReview
 import com.github.teamjegl.content.preference.domain.LikeState
+import com.github.teamjegl.content.preference.domain.ReviewVisibility
 import com.github.teamjegl.content.shared.domain.ContentConflict
 import com.github.teamjegl.content.shared.domain.ContentForbidden
 import com.github.teamjegl.content.shared.domain.Page
@@ -39,6 +41,7 @@ interface PreferenceStore {
     fun likeState(
         contentId: UUID,
         userId: UUID,
+        ownOnly: Boolean = false,
     ): LikeState
 
     /** Inserts a review; false when the author already has a live review of the content. */
@@ -55,13 +58,14 @@ interface PreferenceStore {
     fun reviews(
         contentId: UUID,
         page: PageRequest,
+        viewerId: UUID,
+        ownOnly: Boolean,
     ): Page<ContentReview>
 }
 
 /**
- * Likes and reviews (E4-01). Both only apply to content that is APPROVED and that the caller can see; content the
- * caller cannot see is 404 `CONTENT_NOT_FOUND` as in the catalog, and visible content that is not approved yet is
- * 409 `CONTENT_NOT_APPROVED`. An approved item never returns to another review status (E1-05).
+ * Likes and reviews (E4-01). Private approved content only allows access to the caller's existing preferences.
+ * A visible, unapproved item returns 409 `CONTENT_NOT_APPROVED`.
  *
  * Likes are idempotent: liking an already liked item or removing an absent like returns the current state without a
  * new version or event. Each actual change is saved with its outbox event in the same transaction.
@@ -78,8 +82,10 @@ class PreferenceService(
         contentId: UUID,
         viewer: Viewer,
     ): LikeState {
-        requireTarget(contentId, viewer)
-        return store.likeState(contentId, viewer.principal.id)
+        val ownOnly = privateTarget(contentId, viewer)
+        val state = store.likeState(contentId, viewer.principal.id, ownOnly)
+        if (ownOnly && !state.liked) throw contentNotFound()
+        return state
     }
 
     @Transactional
@@ -87,7 +93,7 @@ class PreferenceService(
         contentId: UUID,
         context: WriteContext,
     ): LikeState {
-        requireTarget(contentId, context.viewer)
+        requirePublicTarget(contentId, context.viewer)
         val userId = context.viewer.principal.id
         val now = clock.writeTime()
         val first = ContentLike.first(newId(), contentId, userId, now)
@@ -107,14 +113,16 @@ class PreferenceService(
         contentId: UUID,
         context: WriteContext,
     ): LikeState {
-        requireTarget(contentId, context.viewer)
+        val ownOnly = privateTarget(contentId, context.viewer, lock = true)
         val userId = context.viewer.principal.id
-        val removed = store.lockLike(contentId, userId)?.remove(clock.writeTime())
+        val current = store.lockLike(contentId, userId)
+        if (ownOnly && current == null) throw contentNotFound()
+        val removed = current?.remove(clock.writeTime())
         if (removed != null) {
             store.updateLike(removed)
             outbox.append(PreferenceEvents.liked(removed, context.traceparent))
         }
-        return store.likeState(contentId, userId)
+        return store.likeState(contentId, userId, ownOnly)
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -123,8 +131,10 @@ class PreferenceService(
         page: PageRequest,
         viewer: Viewer,
     ): Page<ContentReview> {
-        requireTarget(contentId, viewer)
-        return store.reviews(contentId, page)
+        val ownOnly = privateTarget(contentId, viewer)
+        val reviews = store.reviews(contentId, page, viewer.principal.id, ownOnly)
+        if (ownOnly && reviews.totalElements == 0L) throw contentNotFound()
+        return reviews
     }
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -133,18 +143,23 @@ class PreferenceService(
         reviewId: UUID,
         viewer: Viewer,
     ): ContentReview {
-        requireTarget(contentId, viewer)
-        return store.findReview(reviewId)?.takeIf { it.contentId == contentId && !it.deleted } ?: throw reviewNotFound()
+        val ownOnly = privateTarget(contentId, viewer)
+        val review = store.findReview(reviewId)?.takeIf { it.contentId == contentId && !it.deleted }
+        val viewerId = viewer.principal.id
+        if (ownOnly && review?.authorId != viewerId) throw contentNotFound()
+        return review?.takeIf { it.visibleTo(viewerId) } ?: throw reviewNotFound()
     }
 
     @Transactional
     fun writeReview(
         contentId: UUID,
         body: String,
+        visibility: ReviewVisibility,
         context: WriteContext,
     ): ContentReview {
-        requireTarget(contentId, context.viewer)
-        val review = ContentReview.write(newId(), contentId, context.viewer.principal.id, body, clock.writeTime())
+        requirePublicTarget(contentId, context.viewer)
+        val review =
+            ContentReview.write(newId(), contentId, context.viewer.principal.id, body, clock.writeTime(), visibility)
         if (!store.insertReview(review)) throw ContentConflict(REVIEW_EXISTS)
         outbox.append(PreferenceEvents.reviewed(review, context.traceparent))
         return review
@@ -154,14 +169,17 @@ class PreferenceService(
     fun editReview(
         contentId: UUID,
         reviewId: UUID,
-        body: String,
+        body: String?,
+        visibility: ReviewVisibility?,
         ifMatch: String?,
         context: WriteContext,
     ): ContentReview {
-        val current = ownReview(contentId, reviewId, context.viewer)
+        requirePublicTarget(contentId, context.viewer)
+        val current = ownReview(contentId, reviewId, context.viewer, ownOnly = false)
         if (current.deleted) throw reviewNotFound()
         if (ifMatch != null && !ETags.matches(ifMatch, current.version)) throw PreconditionFailed()
-        val edited = current.edit(body, clock.writeTime()) ?: return current
+        val edited =
+            current.edit(body ?: current.body, clock.writeTime(), visibility ?: current.visibility) ?: return current
         store.updateReview(edited)
         outbox.append(PreferenceEvents.reviewed(edited, context.traceparent))
         return edited
@@ -174,38 +192,49 @@ class PreferenceService(
         reviewId: UUID,
         context: WriteContext,
     ) {
-        val current = ownReview(contentId, reviewId, context.viewer)
+        val ownOnly = privateTarget(contentId, context.viewer, lock = true)
+        val current = ownReview(contentId, reviewId, context.viewer, ownOnly)
         if (current.deleted) return
         val deleted = current.delete(clock.writeTime())
         store.updateReview(deleted)
         outbox.append(PreferenceEvents.reviewed(deleted, context.traceparent))
     }
 
-    /**
-     * Locks a review of the target content. Only the author may change it (provisional, see README); a live review
-     * of someone else is 403, a missing one or someone else's deleted one is 404.
-     */
+    /** Locks the review and checks ownership without revealing reviews the caller cannot see. */
     private fun ownReview(
         contentId: UUID,
         reviewId: UUID,
         viewer: Viewer,
+        ownOnly: Boolean,
     ): ContentReview {
-        requireTarget(contentId, viewer)
-        val review = store.lockReview(reviewId)?.takeIf { it.contentId == contentId } ?: throw reviewNotFound()
-        if (review.authorId != viewer.principal.id) {
-            throw if (review.deleted) reviewNotFound() else ContentForbidden()
+        val review = store.lockReview(reviewId)?.takeIf { it.contentId == contentId }
+        val viewerId = viewer.principal.id
+        if (review?.authorId == viewerId) return review
+        throw when {
+            ownOnly -> contentNotFound()
+            review == null || review.deleted || !review.visibleTo(viewerId) -> reviewNotFound()
+            else -> ContentForbidden()
         }
-        return review
     }
 
-    private fun requireTarget(
+    private fun requirePublicTarget(
         contentId: UUID,
         viewer: Viewer,
     ) {
+        if (privateTarget(contentId, viewer, lock = true)) throw contentNotFound()
+    }
+
+    private fun privateTarget(
+        contentId: UUID,
+        viewer: Viewer,
+        lock: Boolean = false,
+    ): Boolean {
         val content =
-            contents.find(contentId)?.takeIf { it.visibleTo(viewer) }
-                ?: throw ResourceNotFound(ContentService.NOT_FOUND)
+            (if (lock) contents.lock(contentId) else contents.find(contentId))
+                ?.takeIf { it.reviewStatus == ReviewStatus.APPROVED || it.visibleTo(viewer) }
+                ?: throw contentNotFound()
         if (content.reviewStatus != ReviewStatus.APPROVED) throw ContentConflict(NOT_APPROVED)
+        return content.visibility == Visibility.PRIVATE
     }
 
     companion object {
@@ -218,3 +247,5 @@ class PreferenceService(
 private fun Clock.writeTime() = instant().truncatedTo(ChronoUnit.MILLIS)
 
 private fun reviewNotFound() = ResourceNotFound(PreferenceService.REVIEW_NOT_FOUND)
+
+private fun contentNotFound() = ResourceNotFound(ContentService.NOT_FOUND)

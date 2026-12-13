@@ -55,6 +55,7 @@ object PreferenceEvents {
                 "reviewId" to review.reviewId.toString(),
                 "contentId" to review.contentId.toString(),
                 "author" to user(review.authorId),
+                "visibility" to review.visibility.name,
                 "version" to review.version,
                 timeField to review.updatedAt.toString(),
             )

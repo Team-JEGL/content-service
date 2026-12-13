@@ -9,10 +9,7 @@
     "recommendation-service (계획, E4-03)"
   ],
   "x-partition-key": "/data/reviewId",
-  "x-contract-status": "E4-01 잠정 계약. ai-team contracts에 아직 없다(EVENT_CONTRACT_PLAN 5장은 rating·ranking·collection 후보만 둔다)",
-  "x-pending-decision": [
-    "E4-01 계약 리뷰"
-  ],
+  "x-contract-status": "E4-01 draft",
   "allOf": [
     {
       "$ref": "urn:team-jegl:contracts:platform-common:schema:cloudevent-envelope:1.1.0"
@@ -43,6 +40,7 @@
         "reviewId",
         "contentId",
         "author",
+        "visibility",
         "version",
         "deletedAt"
       ],
@@ -56,6 +54,14 @@
         },
         "author": {
           "$ref": "urn:team-jegl:contracts:platform-common:schema:principal-ref:1.0.0"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": [
+            "PUBLIC",
+            "FOLLOWERS",
+            "PRIVATE"
+          ]
         },
         "version": {
           "type": "integer",

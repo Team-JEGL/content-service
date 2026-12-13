@@ -120,7 +120,7 @@ class PreferenceApiTest
             assertProblem(call("GET", reviews(hidden), alice), 404, "CONTENT_NOT_FOUND")
             assertProblem(call("PUT", like(newId()), alice), 404, "CONTENT_NOT_FOUND")
             assertProblem(call("PUT", "/api/v1/contents/not-a-uuid/like", alice), 404, "CONTENT_NOT_FOUND")
-            assertThat(call("PUT", like(ownPrivate), alice).statusCode()).isEqualTo(200)
+            assertProblem(call("PUT", like(ownPrivate), alice), 404, "CONTENT_NOT_FOUND")
             assertProblem(call("GET", like(ownPrivate), bob), 404, "CONTENT_NOT_FOUND")
             assertThat(outboxRows("content.preference.events", pending)).isZero()
         }
@@ -198,6 +198,53 @@ class PreferenceApiTest
             val malformed = call("GET", "${reviews(content)}/nope", alice)
             assertProblem(malformed, 404, "CONTENT_REVIEW_NOT_FOUND")
             assertProblem(call("GET", review(seed(), ids[0]), alice), 404, "CONTENT_REVIEW_NOT_FOUND")
+        }
+
+        @Test
+        fun `review visibility filters detail, pages and totals`() {
+            val content = seed()
+            val created = reviewBody(call("POST", reviews(content), alice, REVIEW))
+            val id = created.path("reviewId").asText()
+            assertThat(created.path("visibility").asText()).isEqualTo("PUBLIC")
+            assertThat(call("GET", review(content, id), bob).statusCode()).isEqualTo(200)
+
+            for (visibility in listOf("FOLLOWERS", "PRIVATE")) {
+                val edited = reviewBody(patch(content, id, alice, """{"visibility":"$visibility"}"""))
+                assertThat(edited.path("visibility").asText()).isEqualTo(visibility)
+                assertThat(edited.path("body")).isEqualTo(created.path("body"))
+                assertProblem(call("GET", review(content, id), bob), 404, "CONTENT_REVIEW_NOT_FOUND")
+                assertProblem(call("DELETE", review(content, id), bob), 404, "CONTENT_REVIEW_NOT_FOUND")
+                for ((viewer, total) in listOf(alice to 1, bob to 0)) {
+                    val page = json.readTree(call("GET", reviews(content), viewer).body())
+                    assertThat(page.path("items")).hasSize(total)
+                    assertThat(page.at("/page/totalElements").asInt()).isEqualTo(total)
+                }
+            }
+            assertThat(call("DELETE", review(content, id), alice).statusCode()).isEqualTo(204)
+            assertThat(reviewEvents(id).map { it.at("/data/visibility").asText() })
+                .containsExactly("PUBLIC", "FOLLOWERS", "PRIVATE", "PRIVATE")
+        }
+
+        @Test
+        fun `private content keeps existing preferences visible only to their authors`() {
+            val content = seed(owner = bobId)
+            assertThat(call("PUT", like(content), alice).statusCode()).isEqualTo(200)
+            assertThat(call("PUT", like(content), bob).statusCode()).isEqualTo(200)
+            val id = reviewBody(call("POST", reviews(content), alice, REVIEW)).path("reviewId").asText()
+            db.sql("UPDATE content SET visibility = 'PRIVATE' WHERE id = ?").param(content).update()
+
+            assertThat(likeState(call("GET", like(content), alice)).path("likeCount").asLong()).isEqualTo(1)
+            assertThat(call("GET", review(content, id), alice).statusCode()).isEqualTo(200)
+            val page = json.readTree(call("GET", reviews(content), alice).body())
+            assertThat(page.at("/page/totalElements").asInt()).isEqualTo(1)
+            assertProblem(call("GET", review(content, id), bob), 404, "CONTENT_NOT_FOUND")
+            assertProblem(call("GET", reviews(content), bob), 404, "CONTENT_NOT_FOUND")
+            assertProblem(call("DELETE", review(content, id), bob), 404, "CONTENT_NOT_FOUND")
+            assertProblem(patch(content, id, alice, REVIEW), 404, "CONTENT_NOT_FOUND")
+            assertThat(call("DELETE", review(content, id), alice).statusCode()).isEqualTo(204)
+            assertThat(likeState(call("DELETE", like(content), alice)).path("likeCount").asLong()).isZero()
+            assertProblem(call("GET", like(content), alice), 404, "CONTENT_NOT_FOUND")
+            assertThat(likeState(call("GET", like(content), bob)).path("likeCount").asLong()).isEqualTo(1)
         }
 
         @ParameterizedTest
