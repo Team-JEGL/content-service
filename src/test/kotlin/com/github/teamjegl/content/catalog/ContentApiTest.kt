@@ -78,7 +78,10 @@ class ContentApiTest
             val event = events.single()
             assertThat(ContentEventContract.violations(REGISTERED, event)).isEmpty()
             assertThat(event.path("type").asText()).isEqualTo(REGISTERED)
+            assertThat(event.path("dataschema").asText())
+                .isEqualTo("urn:team-jegl:contracts:content-service:event:$REGISTERED")
             assertThat(event.path("data").path("contentId").asText()).isEqualTo(id)
+            assertThat(event.path("data").path("version").asInt()).isEqualTo(1)
             assertThat(event.path("data").path("reviewStatus").asText()).isEqualTo("PENDING")
             assertThat(event.path("data").path("registeredAt").asText()).isEqualTo(body.path("createdAt").asText())
             assertThat(event.path("traceparent").asText()).isEqualTo(TRACEPARENT)
@@ -397,18 +400,24 @@ class ContentApiTest
             assertThat(call("GET", "/api/v1/contents/$id", other).statusCode()).isEqualTo(200)
             val event = events(id).last()
             assertThat(ContentEventContract.violations(APPROVED, event)).isEmpty()
+            assertThat(event.path("type").asText()).isEqualTo(APPROVED)
+            assertThat(event.path("data").path("version").asInt()).isEqualTo(2)
             assertThat(event.path("traceparent").asText()).isEqualTo(TRACEPARENT)
             val actor = event.path("data").path("reviewedBy")
             assertThat(actor.path("id").asText()).isEqualTo(reviewerId.toString())
             val approvedAt = event.path("data").path("approvedAt").asText()
             assertThat(approvedAt).isEqualTo(approved.path("updatedAt").asText())
 
+            assertProblem(patch(id, """{"title":"stale etag"}""", ifMatch = "\"1\""), 412, "PRECONDITION_FAILED")
             assertThat(patch(id, """{"title":"edited after approval"}""").statusCode()).isEqualTo(200)
             assertThat(json.readTree(review(id, "APPROVE", key).body())).isEqualTo(approved)
             assertProblem(review(id, "REJECT", key), 422, "IDEMPOTENCY_KEY_MISMATCH")
             assertProblem(review(created(VALID), "APPROVE", key), 422, "IDEMPOTENCY_KEY_MISMATCH")
             assertProblem(review(id, "REJECT"), 409, "CONTENT_REVIEW_NOT_PENDING")
-            assertThat(events(id).map { it.path("type").asText() }).containsExactly(REGISTERED, APPROVED, UPDATED)
+            val emitted = events(id)
+            assertThat(emitted.map { it.path("type").asText() }).containsExactly(REGISTERED, APPROVED, UPDATED)
+            assertThat(emitted.map { it.path("data").path("version").asInt() }).containsExactly(1, 2, 3)
+            assertThat(partitionKeys(id)).containsOnly(id)
         }
 
         @Test
@@ -416,14 +425,21 @@ class ContentApiTest
             val id = created(VALID)
             val response = review(id, "REJECT")
             assertThat(response.statusCode()).describedAs(response.body()).isEqualTo(200)
+            assertThat(response.headers().firstValue("ETag")).hasValue("\"2\"")
             assertThat(json.readTree(response.body()).path("reviewStatus").asText()).isEqualTo("REJECTED")
             assertProblem(call("GET", "/api/v1/contents/$id", other), 404, "CONTENT_NOT_FOUND")
             assertThat(call("GET", "/api/v1/contents/$id", owner).statusCode()).isEqualTo(200)
             assertProblem(review(id, "APPROVE"), 409, "CONTENT_REVIEW_NOT_PENDING")
-            val event = events(id).last()
+            val emitted = events(id)
+            val event = emitted.last()
             assertThat(ContentEventContract.violations(REJECTED, event)).isEmpty()
+            assertThat(event.path("type").asText()).isEqualTo(REJECTED)
+            assertThat(event.path("data").path("version").asInt()).isEqualTo(2)
             assertThat(event.path("traceparent").asText()).isEqualTo(TRACEPARENT)
             assertThat(event.path("data").path("reasonCode").isNull).isTrue()
+            assertThat(emitted.map { it.path("type").asText() }).containsExactly(REGISTERED, REJECTED)
+            assertThat(emitted.map { it.path("data").path("version").asInt() }).containsExactly(1, 2)
+            assertThat(partitionKeys(id)).containsOnly(id)
         }
 
         @Test
@@ -633,9 +649,9 @@ class ContentApiTest
         companion object {
             private const val RW = "content.catalog:read content.catalog:write"
             private const val MERGE_PATCH = "application/merge-patch+json"
-            private const val REGISTERED = "content.catalog.item-registered.v1"
-            private const val APPROVED = "content.catalog.item-approved.v1"
-            private const val REJECTED = "content.catalog.item-rejected.v1"
+            private const val REGISTERED = "content.catalog.item-registered.v2"
+            private const val APPROVED = "content.catalog.item-approved.v2"
+            private const val REJECTED = "content.catalog.item-rejected.v2"
             private const val UPDATED = "content.catalog.item-updated.v1"
             private const val TRACEPARENT = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
             private const val VALID = """{"categoryKey":"movie","title":"유효"}"""

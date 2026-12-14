@@ -81,11 +81,14 @@ internal object ContentEventContract {
 
 class ContentEventContractTest {
     @Test
-    fun `the contract declares four catalog events and five preference events, each on its topic`() {
+    fun `the contract declares catalog v1 and v2 events and five preference events, each on its topic`() {
         assertThat(ContentEventContract.eventTypes).containsExactly(
             "content.catalog.item-approved.v1",
+            "content.catalog.item-approved.v2",
             "content.catalog.item-registered.v1",
+            "content.catalog.item-registered.v2",
             "content.catalog.item-rejected.v1",
+            "content.catalog.item-rejected.v2",
             "content.catalog.item-updated.v1",
             "content.preference.like-added.v1",
             "content.preference.like-removed.v1",
@@ -99,6 +102,22 @@ class ContentEventContractTest {
             assertThat(schema.path("x-topic").asText()).isEqualTo(topic)
             assertThat(schema.path("x-producer").asText()).isEqualTo("content-service")
             assertThat(ContentEvents.topicOf(type)).isEqualTo(topic)
+        }
+    }
+
+    @Test
+    fun `catalog v2 and updated v1 events require a positive integer data version`() {
+        listOf(
+            "content.catalog.item-registered.v2",
+            "content.catalog.item-approved.v2",
+            "content.catalog.item-rejected.v2",
+            "content.catalog.item-updated.v1",
+        ).forEach { type ->
+            val data = ContentEventContract.schema(type).path("\$defs").path("data")
+            assertThat(data.path("required").map { it.asText() }).describedAs(type).contains("version")
+            val version = data.path("properties").path("version")
+            assertThat(version.path("type").asText()).describedAs(type).isEqualTo("integer")
+            assertThat(version.path("minimum").asInt()).describedAs(type).isEqualTo(1)
         }
     }
 
@@ -140,8 +159,11 @@ class ContentEventContractTest {
     @ValueSource(
         strings = [
             "content.catalog.item-registered.v1",
+            "content.catalog.item-registered.v2",
             "content.catalog.item-approved.v1",
+            "content.catalog.item-approved.v2",
             "content.catalog.item-rejected.v1",
+            "content.catalog.item-rejected.v2",
             "content.catalog.item-updated.v1",
             "content.preference.like-added.v1",
             "content.preference.like-removed.v1",
@@ -212,6 +234,6 @@ class ContentEventContractTest {
     }
 
     private companion object {
-        const val TYPE = "content.catalog.item-registered.v1"
+        const val TYPE = "content.catalog.item-registered.v2"
     }
 }

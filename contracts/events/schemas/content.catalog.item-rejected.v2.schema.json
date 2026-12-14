@@ -1,0 +1,88 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:team-jegl:contracts:content-service:event:content.catalog.item-rejected.v2",
+  "title": "content.catalog.item-rejected.v2 — 콘텐츠 검수 반려",
+  "description": "검수 PENDING → REJECTED. reasonCode는 반려 사유 키(목록은 Q-09와 함께 결정, 확정 전 null). 자유 서술 사유는 이벤트에 넣지 않는다.",
+  "x-topic": "content.catalog.events",
+  "x-producer": "content-service",
+  "x-consumers": [
+    "notification-service (계획)"
+  ],
+  "x-partition-key": "/data/contentId",
+  "x-pending-decision": [
+    "Q-09",
+    "D-B16"
+  ],
+  "x-envelope-note": "cloudevent-envelope 1.1.0은 platform-common 변경 요청(PLATFORM_COMMON_CHANGES.md). 1.0.0은 source /social-service·/content-service를 거부한다",
+  "allOf": [
+    {
+      "$ref": "urn:team-jegl:contracts:platform-common:schema:cloudevent-envelope:1.1.0"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "content.catalog.item-rejected.v2"
+    },
+    "source": {
+      "const": "/content-service"
+    },
+    "subject": {
+      "type": "string",
+      "pattern": "^content/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "dataschema": {
+      "const": "urn:team-jegl:contracts:content-service:event:content.catalog.item-rejected.v2"
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    }
+  },
+  "$defs": {
+    "data": {
+      "type": "object",
+      "required": [
+        "contentId",
+        "version",
+        "reviewedBy",
+        "reasonCode",
+        "rejectedAt"
+      ],
+      "properties": {
+        "contentId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "같은 contentId의 등록·수정(item-updated.v1)·승인·반려가 공유하는 단조 증가 버전이다."
+        },
+        "reviewedBy": {
+          "$ref": "urn:team-jegl:contracts:platform-common:schema:principal-ref:1.0.0"
+        },
+        "reasonCode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Z][A-Z0-9_]{1,39}$",
+          "x-pending-decision": [
+            "Q-09"
+          ]
+        },
+        "rejectedAt": {
+          "$ref": "#/$defs/instant"
+        }
+      },
+      "additionalProperties": false
+    },
+    "uuidV7": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "instant": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    }
+  }
+}

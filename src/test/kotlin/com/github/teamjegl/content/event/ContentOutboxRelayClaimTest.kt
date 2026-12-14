@@ -181,14 +181,14 @@ class ContentOutboxRelayClaimTest {
     fun `a failing key backs off and blocks only its own successors`(output: CapturedOutput) {
         val keyA = newId()
         val keyB = newId()
-        val a1 = append(keyA)
-        val a2 = append(keyA)
-        val b1 = append(keyB)
-        val b2 = append(keyB)
-        val sent = mutableListOf<UUID>()
+        val a1 = append(keyA, version = 1)
+        val a2 = append(keyA, version = 2)
+        val b1 = append(keyB, version = 1)
+        val b2 = append(keyB, version = 2)
+        val sent = mutableListOf<String>()
         val brokenA =
             relay { record ->
-                sent += eventId(record)
+                sent += record.value()
                 if (eventId(record) == a1) failed("broker down") else acknowledged()
             }
 
@@ -196,7 +196,7 @@ class ContentOutboxRelayClaimTest {
         brokenA.publish()
         brokenA.publish()
 
-        assertThat(sent).containsExactly(a1, b1, b2)
+        assertThat(sent.map(::eventId)).containsExactly(a1, b1, b2)
         assertThat(attempts(a1)).isEqualTo(1)
         assertThat(secondsUntilRetry(a1)).isBetween(0.5, 1.5)
         assertThat(output.out).contains("id=$a1", "key=$keyA", "attempts=1")
@@ -204,13 +204,17 @@ class ContentOutboxRelayClaimTest {
         expireBackoff(a1)
         val healthy =
             relay { record ->
-                sent += eventId(record)
+                sent += record.value()
                 acknowledged()
             }
         healthy.publish()
         healthy.publish()
 
-        assertThat(sent).containsExactly(a1, b1, b2, a1, a2)
+        assertThat(sent.map(::eventId)).containsExactly(a1, b1, b2, a1, a2)
+        assertThat(sent[3]).isEqualTo(sent[0])
+        assertThat(eventVersion(sent[0])).isEqualTo(1)
+        assertThat(eventVersion(sent[3])).isEqualTo(1)
+        assertThat(eventVersion(sent[4])).isEqualTo(2)
         assertThat(unpublished()).isZero()
     }
 
@@ -422,6 +426,7 @@ class ContentOutboxRelayClaimTest {
         assertThat(payloads).hasSize(2)
         assertThat(payloads.distinct()).hasSize(1)
         assertThat(payloads.map(::eventId)).containsOnly(head)
+        assertThat(payloads.map(::eventVersion)).containsOnly(1)
         assertThat(published(head)).isTrue()
     }
 
@@ -472,21 +477,25 @@ class ContentOutboxRelayClaimTest {
         }
     }
 
-    private fun append(key: UUID = newId()): UUID {
+    private fun append(
+        key: UUID = newId(),
+        version: Int = 1,
+    ): UUID {
         val id = newId()
-        transactions.executeWithoutResult { outbox.append(event(key, id)) }
+        transactions.executeWithoutResult { outbox.append(event(key, id, version)) }
         return id
     }
 
     private fun event(
         key: UUID,
         id: UUID,
+        version: Int = 1,
     ) = ContentEvents.build(
-        type = "content.catalog.item-registered.v1",
+        type = "content.catalog.item-registered.v2",
         aggregate = "content",
         aggregateId = key,
         time = Instant.parse("2026-12-11T00:00:00Z"),
-        data = mapOf("contentId" to key.toString()),
+        data = mapOf("contentId" to key.toString(), "version" to version),
         id = id,
     )
 
@@ -506,6 +515,13 @@ class ContentOutboxRelayClaimTest {
     private fun eventId(record: ProducerRecord<String, String>): UUID = eventId(record.value())
 
     private fun eventId(payload: String): UUID = UUID.fromString(mapper.readTree(payload).path("id").asString())
+
+    private fun eventVersion(payload: String): Int =
+        mapper
+            .readTree(payload)
+            .path("data")
+            .path("version")
+            .asInt()
 
     /** A real database error on the completing UPDATE, after the broker acknowledged. */
     private fun failCompletions() {

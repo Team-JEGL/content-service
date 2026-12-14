@@ -13,7 +13,7 @@ Java 25와 Docker가 있는 환경에서 `./gradlew build`를 실행합니다. `
 | 경로 | 내용 |
 | --- | --- |
 | `contracts/openapi/content-service.openapi.yaml` | 0.1.0-draft 전체. 이 저장소는 그중 카테고리 API와 콘텐츠 등록·조회·수정을 구현했습니다 |
-| `contracts/events/` | `content.catalog.events` 4종 스키마·예시, E4-01 `content.preference.events` 5종, 봉투 1.1.0, PrincipalRef 1.0.0 |
+| `contracts/events/` | `content.catalog.events` 스키마·예시(등록·승인·반려 v1/v2, 수정 v1), E4-01 `content.preference.events` 5종, 봉투 1.1.0, PrincipalRef 1.0.0 |
 
 ## Category (E1-04 첫 단위)
 
@@ -98,9 +98,9 @@ Java 25와 Docker가 있는 환경에서 `./gradlew build`를 실행합니다. `
 
 ## 이벤트와 Outbox
 
-`content.catalog.events` 계약에는 카테고리 이벤트가 없으므로 카테고리 변경은 이벤트를 남기지 않습니다. 콘텐츠 등록은 `item-registered.v1`, 실제 변경이 있는 수정은 `item-updated.v1`을 같은 트랜잭션에서 outbox에 남깁니다.
+`content.catalog.events` 계약에는 카테고리 이벤트가 없으므로 카테고리 변경은 이벤트를 남기지 않습니다. 콘텐츠 등록은 `item-registered.v2`, 검수 승인·반려는 `item-approved.v2`·`item-rejected.v2`, 실제 변경이 있는 수정은 `item-updated.v1`을 같은 트랜잭션에서 outbox에 남깁니다. 4종 모두 `contentId`별로 단조 증가하는 `data.version`을 공유합니다(E1-D09).
 
-- `shared.event.ContentEvents`가 봉투 1.1.0 형식의 CloudEvent를 만들고 type에서 topic을 정합니다(`content.catalog.item-registered.v1` → `content.catalog.events`).
+- `shared.event.ContentEvents`가 봉투 1.1.0 형식의 CloudEvent를 만들고 type에서 topic을 정합니다(`content.catalog.item-registered.v2` → `content.catalog.events`).
 - `ContentOutbox.append`는 호출자 트랜잭션 안에서만(`MANDATORY`) `outbox_event`에 씁니다.
 - `catalog.application.CatalogEvents`가 이벤트 4종의 생성 경계입니다. 이벤트 ID, `contentId`, `parentId`는 UUID v7이어야 하고, payload의 `contentId`는 봉투의 partition key와 같아야 합니다(`ContentEvents.build`도 확인). 그 밖에 빈 `changedFields`, 등록 이벤트의 `REJECTED`, 형식에 맞지 않는 반려 사유 키와 traceparent도 생성 시점에 거부합니다.
 - 같은 key의 순서는 두 단계로 지킵니다. 첫째, 같은 콘텐츠에 대한 쓰기는 행 잠금(`FOR UPDATE`)으로 직렬화합니다. 둘째, `append`는 key별 트랜잭션 advisory lock을 잡습니다. 따라서 같은 key에서 뒤 sequence가 앞 sequence보다 먼저 커밋되지 않습니다. 한 트랜잭션은 key 하나에만 append합니다. 여러 key를 서로 다른 순서로 append하면 advisory lock 데드락이 생길 수 있습니다.
