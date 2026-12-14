@@ -17,10 +17,10 @@ import java.util.UUID
  * refused here rather than by a consumer.
  */
 object CatalogEvents {
-    const val REGISTERED = "content.catalog.item-registered.v1"
+    const val REGISTERED = "content.catalog.item-registered.v2"
     const val UPDATED = "content.catalog.item-updated.v1"
-    const val APPROVED = "content.catalog.item-approved.v1"
-    const val REJECTED = "content.catalog.item-rejected.v1"
+    const val APPROVED = "content.catalog.item-approved.v2"
+    const val REJECTED = "content.catalog.item-rejected.v2"
     private const val AGGREGATE = "content"
     private val reasonCode = Regex("^[A-Z][A-Z0-9_]{1,39}$")
 
@@ -35,6 +35,7 @@ object CatalogEvents {
         val data =
             linkedMapOf(
                 "contentId" to content.id.toString(),
+                "version" to content.version,
                 "categoryKey" to content.categoryKey.value,
                 "title" to content.title,
                 "parentId" to parent(content),
@@ -77,36 +78,45 @@ object CatalogEvents {
         approvedAt: Instant,
         id: UUID = newId(),
         traceparent: String? = null,
+        correlationId: UUID? = null,
     ): ContentEvent {
+        require(content.reviewStatus == ReviewStatus.APPROVED) { "An approval requires APPROVED review status" }
+        require(content.version >= 2) { "An approval produces version 2 or later" }
         val data =
             linkedMapOf(
                 "contentId" to content.id.toString(),
+                "version" to content.version,
                 "categoryKey" to content.categoryKey.value,
                 "visibility" to content.visibility.name,
                 "reviewedBy" to principal(reviewedBy),
                 "approvedAt" to approvedAt.toString(),
             )
-        return build(APPROVED, content.id, approvedAt, data, id, traceparent, null)
+        return build(APPROVED, content.id, approvedAt, data, id, traceparent, correlationId)
     }
 
     /** E1-05 review decision PENDING → REJECTED. [reason] is a reason key (list pending, Q-09) or null. */
+    @Suppress("LongParameterList")
     fun rejected(
-        contentId: UUID,
+        content: Content,
         reviewedBy: PrincipalRef,
         reason: String?,
         rejectedAt: Instant,
         id: UUID = newId(),
         traceparent: String? = null,
+        correlationId: UUID? = null,
     ): ContentEvent {
+        require(content.reviewStatus == ReviewStatus.REJECTED) { "A rejection requires REJECTED review status" }
+        require(content.version >= 2) { "A rejection produces version 2 or later" }
         require(reason == null || reasonCode.matches(reason)) { "reasonCode must be a reason key" }
         val data =
             linkedMapOf(
-                "contentId" to contentId.toString(),
+                "contentId" to content.id.toString(),
+                "version" to content.version,
                 "reviewedBy" to principal(reviewedBy),
                 "reasonCode" to reason,
                 "rejectedAt" to rejectedAt.toString(),
             )
-        return build(REJECTED, contentId, rejectedAt, data, id, traceparent, null)
+        return build(REJECTED, content.id, rejectedAt, data, id, traceparent, correlationId)
     }
 
     @Suppress("LongParameterList")

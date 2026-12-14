@@ -45,6 +45,7 @@ class ContentOutboxRelayTest
             val record = records.single()
             val event = ContentEventContract.verify(record, TYPE)
             assertThat(event.path("id").asText()).isEqualTo(committed.id.toString())
+            assertThat(event.path("data").path("version").asInt()).isEqualTo(1)
             assertThat(event.path("data")).isEqualTo(fixture.path("data"))
             await().atMost(Duration.ofSeconds(10)).untilAsserted {
                 val published =
@@ -105,7 +106,7 @@ class ContentOutboxRelayTest
         }
 
         companion object {
-            private const val TYPE = "content.catalog.item-registered.v1"
+            private const val TYPE = "content.catalog.item-registered.v2"
 
             @JvmStatic
             @DynamicPropertySource

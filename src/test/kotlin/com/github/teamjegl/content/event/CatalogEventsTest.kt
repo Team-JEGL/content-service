@@ -28,12 +28,49 @@ class CatalogEventsTest {
     private val traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01"
 
     @Test
-    fun `item-registered reproduces the contract example`() {
-        val type = "content.catalog.item-registered.v1"
+    fun `item-registered v2 reproduces the contract example`() {
+        val type = "content.catalog.item-registered.v2"
         val fixture = ContentEventContract.example(type, "valid-basic.json")
         val event =
             CatalogEvents.registered(
                 content(),
+                id = UUID.fromString(fixture.path("id").asText()),
+                traceparent = traceparent,
+                correlationId = UUID.fromString(fixture.path("correlationid").asText()),
+            )
+        assertThat(verify(event, type)).isEqualTo(fixture)
+    }
+
+    @Test
+    fun `item-approved v2 reproduces the contract example`() {
+        val type = "content.catalog.item-approved.v2"
+        val fixture = ContentEventContract.example(type, "valid-basic.json")
+        val approvedAt = Instant.parse(fixture.path("time").asText())
+        val approved = content().decideReview(ReviewStatus.APPROVED, approvedAt)
+        val event =
+            CatalogEvents.approved(
+                approved,
+                reviewer,
+                approvedAt,
+                id = UUID.fromString(fixture.path("id").asText()),
+                traceparent = traceparent,
+                correlationId = UUID.fromString(fixture.path("correlationid").asText()),
+            )
+        assertThat(verify(event, type)).isEqualTo(fixture)
+    }
+
+    @Test
+    fun `item-rejected v2 reproduces the contract example`() {
+        val type = "content.catalog.item-rejected.v2"
+        val fixture = ContentEventContract.example(type, "valid-basic.json")
+        val rejectedAt = Instant.parse(fixture.path("time").asText())
+        val rejected = content().decideReview(ReviewStatus.REJECTED, rejectedAt)
+        val event =
+            CatalogEvents.rejected(
+                rejected,
+                reviewer,
+                null,
+                rejectedAt,
                 id = UUID.fromString(fixture.path("id").asText()),
                 traceparent = traceparent,
                 correlationId = UUID.fromString(fixture.path("correlationid").asText()),
@@ -64,10 +101,12 @@ class CatalogEventsTest {
     }
 
     @Test
-    fun `review decisions build valid events`() {
-        val approved =
-            CatalogEvents.approved(content(), reviewer, Instant.parse("2026-11-29T14:00:00Z"))
-        val approvedJson = verify(approved, "content.catalog.item-approved.v1")
+    fun `review decisions build valid v2 events with entity versions`() {
+        val approvedAt = Instant.parse("2026-11-29T14:00:00Z")
+        val approvedContent = content().decideReview(ReviewStatus.APPROVED, approvedAt)
+        val approved = CatalogEvents.approved(approvedContent, reviewer, approvedAt)
+        val approvedJson = verify(approved, "content.catalog.item-approved.v2")
+        assertThat(approvedJson.path("data").path("version").asInt()).isEqualTo(2)
         assertThat(
             approvedJson
                 .path("data")
@@ -75,34 +114,54 @@ class CatalogEventsTest {
                 .path("id")
                 .asText(),
         ).isEqualTo(reviewer.id.toString())
-        val rejected =
-            CatalogEvents.rejected(contentId, reviewer, null, Instant.parse("2026-11-29T15:00:00Z"))
-        val rejectedJson = verify(rejected, "content.catalog.item-rejected.v1")
+
+        val rejectedAt = Instant.parse("2026-11-29T15:00:00Z")
+        val rejectedContent = content().decideReview(ReviewStatus.REJECTED, rejectedAt)
+        val rejected = CatalogEvents.rejected(rejectedContent, reviewer, null, rejectedAt)
+        val rejectedJson = verify(rejected, "content.catalog.item-rejected.v2")
+        assertThat(rejectedJson.path("data").path("version").asInt()).isEqualTo(2)
         assertThat(rejectedJson.path("data").path("reasonCode").isNull).isTrue()
-        verify(
-            CatalogEvents.rejected(contentId, reviewer, "SPAM_CONTENT", Instant.parse("2026-11-29T15:00:00Z")),
-            "content.catalog.item-rejected.v1",
-        )
+
+        val withReason = CatalogEvents.rejected(rejectedContent, reviewer, "SPAM_CONTENT", rejectedAt)
+        val withReasonJson = verify(withReason, "content.catalog.item-rejected.v2")
+        assertThat(withReasonJson.path("data").path("version").asInt()).isEqualTo(2)
+        assertThat(withReasonJson.path("data").path("reasonCode").asText()).isEqualTo("SPAM_CONTENT")
     }
 
     @Test
     fun `factories refuse ids that are not uuid v7`() {
         val v4 = UUID.fromString("3f1c2a5e-8f7b-4c2d-9a1e-6b5d4c3b2a10")
+        val rejectedAt = Instant.parse("2026-11-29T15:00:00Z")
         assertThrows<IllegalArgumentException> { CatalogEvents.registered(content().copy(id = v4)) }
         assertThrows<IllegalArgumentException> { CatalogEvents.registered(content(), id = v4) }
         assertThrows<IllegalArgumentException> { CatalogEvents.registered(content().copy(parentId = v4)) }
-        assertThrows<IllegalArgumentException> { CatalogEvents.rejected(v4, reviewer, null, Instant.EPOCH) }
+        assertThrows<IllegalArgumentException> {
+            val rejected = content().decideReview(ReviewStatus.REJECTED, rejectedAt).copy(id = v4)
+            CatalogEvents.rejected(rejected, reviewer, null, rejectedAt)
+        }
     }
 
     @Test
     fun `factories refuse payloads the contract rejects`() {
+        val decidedAt = Instant.parse("2026-11-29T15:00:00Z")
+        val approved = content().decideReview(ReviewStatus.APPROVED, decidedAt)
+        val rejected = content().decideReview(ReviewStatus.REJECTED, decidedAt)
         assertThrows<IllegalArgumentException> { CatalogEvents.updated(content(), emptySet()) }
         assertThrows<IllegalArgumentException> {
             CatalogEvents.registered(content().copy(reviewStatus = ReviewStatus.REJECTED))
         }
+        assertThrows<IllegalArgumentException> { CatalogEvents.registered(content().copy(version = 2)) }
         assertThrows<IllegalArgumentException> { CatalogEvents.updated(content(), setOf(ContentField.TITLE)) }
+        assertThrows<IllegalArgumentException> { CatalogEvents.approved(content(), reviewer, decidedAt) }
         assertThrows<IllegalArgumentException> {
-            CatalogEvents.rejected(contentId, reviewer, "free text reason", Instant.EPOCH)
+            CatalogEvents.approved(approved.copy(version = 1), reviewer, decidedAt)
+        }
+        assertThrows<IllegalArgumentException> { CatalogEvents.rejected(content(), reviewer, null, decidedAt) }
+        assertThrows<IllegalArgumentException> {
+            CatalogEvents.rejected(rejected.copy(version = 1), reviewer, null, decidedAt)
+        }
+        assertThrows<IllegalArgumentException> {
+            CatalogEvents.rejected(rejected, reviewer, "free text reason", decidedAt)
         }
         assertThrows<IllegalArgumentException> {
             CatalogEvents.registered(content(), traceparent = "not-a-traceparent")
@@ -114,7 +173,7 @@ class CatalogEventsTest {
         val other = UUID.fromString("01a22161-fe80-7000-8000-00000000d002")
         assertThrows<IllegalArgumentException> {
             ContentEvents.build(
-                "content.catalog.item-registered.v1",
+                "content.catalog.item-registered.v2",
                 "content",
                 other,
                 Instant.EPOCH,
@@ -123,7 +182,7 @@ class CatalogEventsTest {
         }
         assertThrows<IllegalArgumentException> {
             ContentEvents.build(
-                "content.catalog.item-registered.v1",
+                "content.catalog.item-registered.v2",
                 "content",
                 UUID.fromString("3f1c2a5e-8f7b-4c2d-9a1e-6b5d4c3b2a10"),
                 Instant.EPOCH,

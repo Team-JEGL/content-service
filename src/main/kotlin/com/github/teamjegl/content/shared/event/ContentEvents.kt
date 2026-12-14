@@ -22,7 +22,7 @@ fun interface ContentOutbox {
 /**
  * Builds Team-JEGL CloudEvent envelopes (platform-common envelope 1.1.0) for content-service events.
  * The topic is the type's `<domain>.<aggregate>` prefix plus `.events`, for example
- * `content.catalog.item-registered.v1` goes to `content.catalog.events`.
+ * `content.catalog.item-registered.v2` goes to `content.catalog.events`.
  *
  * The aggregate id is both the subject id and the partition key; when the payload carries `<aggregate>Id`, it must be
  * the same value. Event and aggregate ids are UUID v7. Catalog code builds events through `CatalogEvents`, which

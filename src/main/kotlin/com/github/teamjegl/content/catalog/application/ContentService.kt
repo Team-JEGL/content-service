@@ -203,7 +203,7 @@ class ContentService(
                 }
 
                 ReviewStatus.REJECTED -> {
-                    CatalogEvents.rejected(id, reviewer.principal, null, decidedAt, traceparent = traceparent)
+                    CatalogEvents.rejected(decided, reviewer.principal, null, decidedAt, traceparent = traceparent)
                 }
 
                 ReviewStatus.PENDING -> {

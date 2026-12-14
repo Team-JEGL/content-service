@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.github.teamjegl.content.MockIssuer
 import com.github.teamjegl.content.OpenApiContract
 import com.github.teamjegl.content.TestDatabase
+import com.github.teamjegl.content.event.ContentEventContract
 import com.github.teamjegl.content.shared.domain.newId
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
@@ -38,6 +39,7 @@ class ContentWriteRulesTest
         private val http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build()
         private val owner = MockIssuer.user(RW)
         private val other = MockIssuer.user(RW)
+        private val reviewer = MockIssuer.user("$RW content.review:manage", mfa = true)
 
         @Test
         fun `opposite parent moves queued together end in one success and one cycle conflict`() {
@@ -205,6 +207,43 @@ class ContentWriteRulesTest
             }
         }
 
+        @Test
+        fun `catalog v2 lifecycle events share monotonically increasing versions across edits and reviews`() {
+            for ((decision, expectedType) in listOf("APPROVE" to APPROVED, "REJECT" to REJECTED)) {
+                val id = created("""{"categoryKey":"movie","title":"버전 검증"}""")
+                assertThat(patch(id, """{"title":"검수 전 수정"}""").statusCode()).isEqualTo(200)
+                val reviewed = review(id, decision)
+                assertThat(reviewed.statusCode()).isEqualTo(200)
+                assertThat(reviewed.headers().firstValue("ETag")).hasValue("\"3\"")
+                assertThat(patch(id, """{"title":"검수 후 수정"}""", ifMatch = "\"3\"").statusCode()).isEqualTo(200)
+
+                val emitted = events(id)
+                assertThat(emitted.map { it.path("type").asText() })
+                    .containsExactly(REGISTERED, UPDATED, expectedType, UPDATED)
+                assertThat(emitted.map { it.path("data").path("version").asInt() })
+                    .containsExactly(1, 2, 3, 4)
+                assertThat(emitted.map { it.path("id").asText() }).doesNotHaveDuplicates()
+                emitted.forEach { event ->
+                    val type = event.path("type").asText()
+                    assertThat(ContentEventContract.violations(type, event)).describedAs(type).isEmpty()
+                    assertThat(event.path("partitionkey").asText()).isEqualTo(id)
+                }
+            }
+
+            val raced = created("""{"categoryKey":"movie","title":"동시 검수"}""")
+            val responses =
+                concurrently(
+                    { patch(raced, """{"title":"동시 수정"}""") },
+                    { review(raced, "APPROVE") },
+                )
+            assertThat(responses.map { it.statusCode() }).containsOnly(200)
+            val racedEvents = events(raced)
+            assertThat(racedEvents.map { it.path("data").path("version").asInt() }).containsExactly(1, 2, 3)
+            assertThat(racedEvents.map { it.path("type").asText() })
+                .containsExactlyInAnyOrder(REGISTERED, UPDATED, APPROVED)
+            assertThat(racedEvents.first().path("type").asText()).isEqualTo(REGISTERED)
+        }
+
         /**
          * Holds the content hierarchy advisory lock on a separate connection until both requests are queued on it,
          * then releases it: the requests run with no other ordering help, as in the reviewed deadlock.
@@ -261,6 +300,17 @@ class ContentWriteRulesTest
             key: String,
         ) = call("POST", "/api/v1/contents", owner, body, headers = mapOf("Idempotency-Key" to key))
 
+        private fun review(
+            id: String,
+            decision: String,
+        ) = call(
+            "POST",
+            "/api/v1/contents/$id/review-decisions",
+            reviewer,
+            """{"decision":"$decision","reasonCode":null}""",
+            headers = mapOf("Idempotency-Key" to newId().toString()),
+        )
+
         private fun patch(
             id: String,
             body: String,
@@ -307,7 +357,9 @@ class ContentWriteRulesTest
 
         companion object {
             private const val RW = "content.catalog:read content.catalog:write"
-            private const val REGISTERED = "content.catalog.item-registered.v1"
+            private const val REGISTERED = "content.catalog.item-registered.v2"
+            private const val APPROVED = "content.catalog.item-approved.v2"
+            private const val REJECTED = "content.catalog.item-rejected.v2"
             private const val UPDATED = "content.catalog.item-updated.v1"
 
             /** JdbcContentStore's content hierarchy lock id ("contents" in ASCII). */
