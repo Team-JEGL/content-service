@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:team-jegl:contracts:content-service:event:content.preference.review-deleted.v1",
+  "title": "content.preference.review-deleted.v1 — 후기 삭제",
+  "description": "작성자가 후기를 삭제했다. 이미 삭제된 후기를 다시 삭제하면 발행하지 않는다. E1-D09 v2 규칙의 상태 변경 이벤트다: data.version은 필수이고 reviewId별로 변경마다 1씩 오른다. 같은 reviewId의 이벤트는 같은 파티션 키에서 최초 발행 순서를 보장하며, 같은 id의 중복은 늦게 도착할 수 있다(D-V41-25). 소비자는 id로 중복을 거르고 더 큰 version만 적용한다.",
+  "x-topic": "content.preference.events",
+  "x-producer": "content-service",
+  "x-consumers": [
+    "recommendation-service (계획, E4-03)"
+  ],
+  "x-partition-key": "/data/reviewId",
+  "x-contract-status": "E4-01 draft",
+  "allOf": [
+    {
+      "$ref": "urn:team-jegl:contracts:platform-common:schema:cloudevent-envelope:1.1.0"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "content.preference.review-deleted.v1"
+    },
+    "source": {
+      "const": "/content-service"
+    },
+    "subject": {
+      "type": "string",
+      "pattern": "^review/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "dataschema": {
+      "const": "urn:team-jegl:contracts:content-service:event:content.preference.review-deleted.v1"
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    }
+  },
+  "$defs": {
+    "data": {
+      "type": "object",
+      "required": [
+        "reviewId",
+        "contentId",
+        "author",
+        "visibility",
+        "version",
+        "deletedAt"
+      ],
+      "properties": {
+        "reviewId": {
+          "$ref": "#/$defs/uuidV7",
+          "description": "후기 식별자. 삭제 뒤 같은 사용자가 다시 쓰면 새 값을 쓴다"
+        },
+        "contentId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "author": {
+          "$ref": "urn:team-jegl:contracts:platform-common:schema:principal-ref:1.0.0"
+        },
+        "visibility": {
+          "type": "string",
+          "enum": [
+            "PUBLIC",
+            "FOLLOWERS",
+            "PRIVATE"
+          ]
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "reviewId별로 상태가 변경될 때마다 단조 증가하는 버전(E1-D09)."
+        },
+        "deletedAt": {
+          "$ref": "#/$defs/instant"
+        }
+      },
+      "additionalProperties": false
+    },
+    "uuidV7": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "instant": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    }
+  }
+}

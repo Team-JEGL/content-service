@@ -8,7 +8,9 @@ info:
   version: 0.1.0-draft
   description: |
     v3 §6.4 중 E1 범위: 콘텐츠 카탈로그, 카테고리·태그, 검색, 외부 식별자, 상하위 관계, 등록·검수, 공개·비공개 설정(E1-04·E1-05).
-    좋아요·평점·순위·컬렉션·관심 콘텐츠는 E4-01 범위라 이 문서에 없다.
+    E4-01 중 좋아요와 후기 API를 포함한다.
+    비공개 콘텐츠는 기존 좋아요·후기 작성자만 자신의 기록을 조회하거나 삭제할 수 있다.
+    새 좋아요·후기 작성 및 후기 수정, 다른 사용자의 요청은 404다.
     **카테고리는 데이터다.** v3 §6.4의 범위(Movie·Animation·Series·Music·Game·Book·Sport·Exercise·Education·Travel·Experience·Custom)는
     초기 데이터로 넣고, 새 카테고리는 코드·계약 변경 없이 `POST /api/v1/categories`로 추가한다. 계약에 카테고리 enum은 없다.
     콘텐츠는 활동의 **대상**이다. 사용자가 실제로 한 활동은 activity-service(E2)가 기록한다(v3 §6.4).
@@ -575,6 +577,271 @@ paths:
           $ref: "#/components/responses/Conflict"
         "422":
           $ref: "#/components/responses/UnprocessableContent"
+  /api/v1/contents/{contentId}/like:
+    parameters:
+      - name: contentId
+        in: path
+        required: true
+        schema:
+          $ref: "#/components/schemas/Uuid7"
+    get:
+      operationId: getContentLike
+      summary: 좋아요 상태 조회 (E4-01)
+      description: |
+        대상은 `reviewStatus=APPROVED`인 콘텐츠다. 비공개라면 자신의 활성 좋아요만 조회하고 likeCount는 1이다.
+        조회할 수 없으면 404 `CONTENT_NOT_FOUND`,
+        볼 수 있지만 승인 전이면 409 `CONTENT_NOT_APPROVED`.
+      x-contract-status: E4-01
+      security:
+        - platformOidc:
+            - content.catalog:read
+      responses:
+        "200":
+          description: 좋아요 수와 호출자의 좋아요 여부
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LikeState"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    put:
+      operationId: likeContent
+      summary: 좋아요 (멱등, E4-01)
+      description: |
+        사용자당 콘텐츠 하나에 좋아요는 하나다. 이미 좋아요 상태이면 같은 결과를 돌려주고 이벤트를 내지 않는다.
+        실제로 바뀌면 `content.preference.like-added.v1`을 발행한다.
+      x-contract-status: E4-01
+      security:
+        - platformOidc:
+            - content.catalog:write
+      responses:
+        "200":
+          description: 좋아요 후 상태
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LikeState"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    delete:
+      operationId: unlikeContent
+      summary: 좋아요 취소 (멱등, E4-01)
+      description: 좋아요가 없으면 같은 결과를 돌려주고 이벤트를 내지 않는다. 실제로 취소되면 `content.preference.like-removed.v1`을 발행한다. 비공개 콘텐츠에서는 호출자의 기존 좋아요만 취소하며 likeCount는 0이다.
+      x-contract-status: E4-01
+      security:
+        - platformOidc:
+            - content.catalog:write
+      responses:
+        "200":
+          description: 취소 후 상태
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/LikeState"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/v1/contents/{contentId}/reviews:
+    parameters:
+      - name: contentId
+        in: path
+        required: true
+        schema:
+          $ref: "#/components/schemas/Uuid7"
+    get:
+      operationId: listContentUserReviews
+      summary: 후기 목록 (최신순, E4-01)
+      description: |
+        볼 수 있는 활성 후기를 작성 시각 내림차순(같으면 reviewId 내림차순)으로 반환한다.
+        페이지 집계에도 같은 공개 범위를 적용한다. 비공개 콘텐츠에서는 호출자의 활성 후기만 반환한다.
+      x-contract-status: E4-01
+      security:
+        - platformOidc:
+            - content.catalog:read
+      parameters:
+        - $ref: "#/components/parameters/PageNumber"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: Offset 페이지
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserReviewPage"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    post:
+      operationId: writeContentUserReview
+      summary: 후기 작성 (E4-01)
+      description: |
+        사용자당 콘텐츠 하나에 삭제되지 않은 후기는 하나다. 이미 있으면 409 `CONTENT_REVIEW_EXISTS`.
+        `content.preference.review-created.v1`을 발행한다(본문은 이벤트에 넣지 않는다).
+      x-contract-status: E4-01
+      security:
+        - platformOidc:
+            - content.catalog:write
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/UserReviewCreate"
+      responses:
+        "201":
+          description: 작성된 후기
+          headers:
+            Location:
+              schema:
+                type: string
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserReview"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+  /api/v1/contents/{contentId}/reviews/{reviewId}:
+    parameters:
+      - name: contentId
+        in: path
+        required: true
+        schema:
+          $ref: "#/components/schemas/Uuid7"
+      - name: reviewId
+        in: path
+        required: true
+        schema:
+          $ref: "#/components/schemas/Uuid7"
+    get:
+      operationId: getContentUserReview
+      summary: 후기 조회 (E4-01)
+      description: 없거나 삭제되었거나 공개 범위 밖의 후기는 404다. 비공개 콘텐츠에서는 자기 후기만 조회한다.
+      x-contract-status: E4-01
+      security:
+        - platformOidc:
+            - content.catalog:read
+      responses:
+        "200":
+          description: 후기
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserReview"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+    patch:
+      operationId: editContentUserReview
+      summary: 후기 수정 (작성자만, E4-01)
+      description: |
+        다른 작성자의 볼 수 있는 후기는 403 `AUTH_FORBIDDEN`. 작성자의 수정 기한·횟수 제한은 없다.
+        본문 또는 공개 범위가 실제로 바뀔 때만 version을 올리고 `content.preference.review-updated.v1`을 발행한다.
+        `If-Match`가 다르면 412.
+      x-contract-status: E4-01
+      security:
+        - platformOidc:
+            - content.catalog:write
+      parameters:
+        - name: If-Match
+          in: header
+          required: false
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/merge-patch+json:
+            schema:
+              $ref: "#/components/schemas/UserReviewPatch"
+      responses:
+        "200":
+          description: 수정된 후기
+          headers:
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/UserReview"
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "412":
+          $ref: "#/components/responses/PreconditionFailed"
+    delete:
+      operationId: deleteContentUserReview
+      summary: 후기 삭제 (작성자만, E4-01)
+      description: |
+        다른 작성자의 볼 수 있는 후기는 403 `AUTH_FORBIDDEN`. 작성자의 삭제 기한·횟수 제한은 없다.
+        삭제 행은 보존하며 새 후기를 다시 쓸 수 있다. 이미 삭제한 자기 후기를 다시 삭제하면 204이고 이벤트를 내지 않는다.
+        `content.preference.review-deleted.v1`을 발행한다.
+      x-contract-status: E4-01
+      security:
+        - platformOidc:
+            - content.catalog:write
+      responses:
+        "204":
+          description: 삭제됨
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
 components:
   securitySchemes:
     platformOidc:
@@ -1057,6 +1324,86 @@ components:
           pattern: ^[A-Z][A-Z0-9_]{1,39}$
           x-pending-decision:
             - Q-09
+      additionalProperties: false
+    LikeState:
+      type: object
+      description: E4-01. 좋아요 수와 호출자의 좋아요 여부
+      required: [contentId, liked, likeCount]
+      properties:
+        contentId:
+          $ref: "#/components/schemas/Uuid7"
+        liked:
+          type: boolean
+        likeCount:
+          type: integer
+          minimum: 0
+      additionalProperties: false
+    UserReviewBody:
+      type: string
+      minLength: 1
+      maxLength: 2000
+      description: 후기 본문. 길이는 Unicode 코드 포인트 기준이다.
+    UserReviewVisibility:
+      type: string
+      enum: [PUBLIC, FOLLOWERS, PRIVATE]
+      description: |
+        PUBLIC은 공개, PRIVATE은 작성자 전용이다. FOLLOWERS는 작성자와 승인된 팔로워 대상이며 양방향 차단을 적용한다.
+        임시 제한으로 FOLLOWERS는 작성자에게만 표시하며 현재 차단 필터는 적용되지 않는다.
+        팔로워 조회와 양방향 차단 필터는 Social v2 관계 조회 모델 후속 PR에서 연동한다.
+    UserReview:
+      type: object
+      description: E4-01. 사용자 후기(검수 `ReviewDecision`과 다르다)
+      required: [reviewId, contentId, author, body, visibility, version, createdAt, updatedAt]
+      properties:
+        reviewId:
+          $ref: "#/components/schemas/Uuid7"
+        contentId:
+          $ref: "#/components/schemas/Uuid7"
+        author:
+          $ref: "#/components/schemas/PrincipalRef"
+        body:
+          $ref: "#/components/schemas/UserReviewBody"
+        visibility:
+          $ref: "#/components/schemas/UserReviewVisibility"
+        version:
+          type: integer
+          minimum: 1
+        createdAt:
+          $ref: "#/components/schemas/Instant"
+        updatedAt:
+          $ref: "#/components/schemas/Instant"
+      additionalProperties: false
+    UserReviewCreate:
+      type: object
+      required: [body]
+      properties:
+        body:
+          $ref: "#/components/schemas/UserReviewBody"
+        visibility:
+          $ref: "#/components/schemas/UserReviewVisibility"
+          default: PUBLIC
+      additionalProperties: false
+    UserReviewPatch:
+      type: object
+      minProperties: 1
+      properties:
+        body:
+          $ref: "#/components/schemas/UserReviewBody"
+        visibility:
+          $ref: "#/components/schemas/UserReviewVisibility"
+          description: 생략하면 기존 공개 범위를 유지한다.
+      additionalProperties: false
+    UserReviewPage:
+      type: object
+      required: [items, page]
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/UserReview"
+        page:
+          $ref: "#/components/schemas/OffsetPageMetadata"
       additionalProperties: false
   parameters:
     PageNumber:

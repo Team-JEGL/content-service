@@ -1,0 +1,24 @@
+{
+  "specversion": "1.0",
+  "id": "01a22161-fe80-7000-8000-00000000e404",
+  "source": "/content-service",
+  "type": "content.preference.review-deleted.v1",
+  "subject": "review/01a22161-fe80-7000-8000-00000000e402",
+  "time": "2026-12-13T09:00:00Z",
+  "datacontenttype": "application/json",
+  "dataschema": "urn:team-jegl:contracts:content-service:event:content.preference.review-deleted.v1",
+  "partitionkey": "01a22161-fe80-7000-8000-00000000e402",
+  "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+  "data": {
+    "reviewId": "01a22161-fe80-7000-8000-00000000e402",
+    "contentId": "01a22161-fe80-7000-8000-00000000d001",
+    "author": {
+      "type": "USER",
+      "id": "01a22161-fe80-7000-8000-00000000a001"
+    },
+    "visibility": "PUBLIC",
+    "version": 3,
+    "deletedAt": "2026-12-13T09:00:00Z",
+    "body": "후기 본문"
+  }
+}

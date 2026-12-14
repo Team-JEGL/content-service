@@ -1,0 +1,22 @@
+{
+  "specversion": "1.0",
+  "id": "01a22161-fe80-7000-8000-00000000e401",
+  "source": "/content-service",
+  "type": "content.preference.like-removed.v1",
+  "subject": "like/01a22161-fe80-7000-8000-00000000e401",
+  "time": "2026-12-13T09:00:00Z",
+  "datacontenttype": "application/json",
+  "dataschema": "urn:team-jegl:contracts:content-service:event:content.preference.like-removed.v1",
+  "partitionkey": "01a22161-fe80-7000-8000-00000000e401",
+  "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
+  "data": {
+    "likeId": "01a22161-fe80-7000-8000-00000000e401",
+    "contentId": "01a22161-fe80-7000-8000-00000000d001",
+    "user": {
+      "type": "USER",
+      "id": "01a22161-fe80-7000-8000-00000000a001"
+    },
+    "version": 2,
+    "removedAt": "2026-12-13T09:00:00Z"
+  }
+}

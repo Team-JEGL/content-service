@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:team-jegl:contracts:content-service:event:content.preference.like-added.v1",
+  "title": "content.preference.like-added.v1 — 좋아요 추가",
+  "description": "사용자가 APPROVED 콘텐츠에 좋아요를 눌렀다. 이미 좋아요 상태이면 발행하지 않는다(멱등). E1-D09 v2 규칙의 상태 변경 이벤트다: data.version은 필수이고 likeId별로 변경마다 1씩 오른다. 같은 likeId의 이벤트는 같은 파티션 키에서 최초 발행 순서를 보장하며, 같은 id의 중복은 늦게 도착할 수 있다(D-V41-25). 소비자는 id로 중복을 거르고 더 큰 version만 적용한다.",
+  "x-topic": "content.preference.events",
+  "x-producer": "content-service",
+  "x-consumers": [
+    "recommendation-service (계획, E4-03)"
+  ],
+  "x-partition-key": "/data/likeId",
+  "x-contract-status": "E4-01 draft",
+  "allOf": [
+    {
+      "$ref": "urn:team-jegl:contracts:platform-common:schema:cloudevent-envelope:1.1.0"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "content.preference.like-added.v1"
+    },
+    "source": {
+      "const": "/content-service"
+    },
+    "subject": {
+      "type": "string",
+      "pattern": "^like/[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "dataschema": {
+      "const": "urn:team-jegl:contracts:content-service:event:content.preference.like-added.v1"
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    }
+  },
+  "$defs": {
+    "data": {
+      "type": "object",
+      "required": [
+        "likeId",
+        "contentId",
+        "user",
+        "version",
+        "likedAt"
+      ],
+      "properties": {
+        "likeId": {
+          "$ref": "#/$defs/uuidV7",
+          "description": "(contentId, user) 쌍마다 하나인 좋아요 식별자. 취소 뒤 다시 좋아요를 눌러도 같은 값을 쓴다"
+        },
+        "contentId": {
+          "$ref": "#/$defs/uuidV7"
+        },
+        "user": {
+          "$ref": "urn:team-jegl:contracts:platform-common:schema:principal-ref:1.0.0"
+        },
+        "version": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "likeId별로 상태가 변경될 때마다 단조 증가하는 버전(E1-D09)."
+        },
+        "likedAt": {
+          "$ref": "#/$defs/instant"
+        }
+      },
+      "additionalProperties": false
+    },
+    "uuidV7": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+    },
+    "instant": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "Z$"
+    }
+  }
+}

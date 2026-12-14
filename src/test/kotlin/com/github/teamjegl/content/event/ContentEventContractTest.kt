@@ -18,7 +18,10 @@ import java.io.File
 import java.time.Instant
 import java.util.UUID
 
-/** Validates events against the copied `content.catalog.events` contract (e1-v0.1.0) and envelope 1.1.0. */
+/**
+ * Validates events against the copied `content.catalog.events` contract (e1-v0.1.0), the provisional E4-01
+ * `content.preference.events` schemas and envelope 1.1.0.
+ */
 internal object ContentEventContract {
     val json = ObjectMapper()
     private val factory =
@@ -78,18 +81,40 @@ internal object ContentEventContract {
 
 class ContentEventContractTest {
     @Test
-    fun `the copied contract declares the four catalog events on one topic`() {
+    fun `the contract declares four catalog events and five preference events, each on its topic`() {
         assertThat(ContentEventContract.eventTypes).containsExactly(
             "content.catalog.item-approved.v1",
             "content.catalog.item-registered.v1",
             "content.catalog.item-rejected.v1",
             "content.catalog.item-updated.v1",
+            "content.preference.like-added.v1",
+            "content.preference.like-removed.v1",
+            "content.preference.review-created.v1",
+            "content.preference.review-deleted.v1",
+            "content.preference.review-updated.v1",
         )
         ContentEventContract.eventTypes.forEach { type ->
             val schema = ContentEventContract.schema(type)
-            assertThat(schema.path("x-topic").asText()).isEqualTo("content.catalog.events")
+            val topic = "content.${type.split('.')[1]}.events"
+            assertThat(schema.path("x-topic").asText()).isEqualTo(topic)
             assertThat(schema.path("x-producer").asText()).isEqualTo("content-service")
-            assertThat(ContentEvents.topicOf(type)).isEqualTo("content.catalog.events")
+            assertThat(ContentEvents.topicOf(type)).isEqualTo(topic)
+        }
+    }
+
+    @Test
+    fun `preference events are E1-D09 v2 state changes with a required version`() {
+        ContentEventContract.eventTypes.filter { it.startsWith("content.preference.") }.forEach { type ->
+            val data = ContentEventContract.schema(type).path("\$defs").path("data")
+            assertThat(data.path("required").map { it.asText() }).describedAs(type).contains("version")
+            assertThat(
+                data
+                    .path("properties")
+                    .path("version")
+                    .path("minimum")
+                    .asInt(),
+            ).isEqualTo(1)
+            assertThat(data.path("properties").has("body")).isFalse()
         }
     }
 
@@ -118,6 +143,11 @@ class ContentEventContractTest {
             "content.catalog.item-approved.v1",
             "content.catalog.item-rejected.v1",
             "content.catalog.item-updated.v1",
+            "content.preference.like-added.v1",
+            "content.preference.like-removed.v1",
+            "content.preference.review-created.v1",
+            "content.preference.review-updated.v1",
+            "content.preference.review-deleted.v1",
         ],
     )
     fun `the envelope builder reproduces each valid contract example`(type: String) {
@@ -134,7 +164,7 @@ class ContentEventContractTest {
                 traceparent = fixture.path("traceparent").takeIf { it.isTextual }?.asText(),
                 id = UUID.fromString(fixture.path("id").asText()),
             )
-        assertThat(built.topic).isEqualTo("content.catalog.events")
+        assertThat(built.topic).isEqualTo(ContentEvents.topicOf(type))
         assertThat(built.partitionKey.toString()).isEqualTo(fixture.path("partitionkey").asText())
         val payload = JsonMapper().writeValueAsString(built.envelope)
         val record = ConsumerRecord(built.topic, 0, 0, built.partitionKey.toString(), payload)
