@@ -8,6 +8,8 @@ import com.github.teamjegl.content.TestDatabase
 import com.github.teamjegl.content.event.ContentEventContract
 import com.github.teamjegl.content.shared.domain.newId
 import org.assertj.core.api.Assertions.assertThat
+import org.junit.jupiter.api.AfterAll
+import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
@@ -41,6 +43,9 @@ class PreferenceApiTest
         private val alice = MockIssuer.user(RW, overrides = mapOf("sub" to aliceId.toString()))
         private val bobId = newId()
         private val bob = MockIssuer.user(RW, overrides = mapOf("sub" to bobId.toString()))
+
+        @BeforeEach
+        fun resetSocial() = social.reset()
 
         @Test
         fun `liking is idempotent per user and emits one event per actual change`() {
@@ -88,23 +93,38 @@ class PreferenceApiTest
         @Test
         fun `concurrent likes of one user store one like and one event`() {
             val content = seed()
+            assertThat(concurrently { call("PUT", like(content), alice).statusCode() }).containsOnly(200)
+            assertThat(likeState(call("GET", like(content), bob)).path("likeCount").asLong()).isEqualTo(1)
+            assertThat(likeEvents(content, aliceId)).hasSize(1)
+        }
+
+        @Test
+        fun `concurrent review creation stores and publishes exactly once`() {
+            val content = seed()
+            val responses = concurrently { call("POST", reviews(content), alice, REVIEW) }
+            val created = responses.single { it.statusCode() == 201 }
+            responses.filterNot { it === created }.forEach { assertProblem(it, 409, "CONTENT_REVIEW_EXISTS") }
+            val id = reviewBody(created).required("reviewId").asText()
+            assertThat(reviewEvents(id).map { it.path("type").asText() }).containsExactly(REVIEW_CREATED)
+            assertThat(pageIds(content, alice, 1)).containsExactly(id)
+        }
+
+        private fun <T> concurrently(action: () -> T): List<T> {
             val executor = Executors.newFixedThreadPool(THREADS)
             val start = CountDownLatch(1)
             try {
                 val calls =
                     (1..THREADS).map {
-                        executor.submit<Int> {
+                        executor.submit<T> {
                             start.await()
-                            call("PUT", like(content), alice).statusCode()
+                            action()
                         }
                     }
                 start.countDown()
-                assertThat(calls.map { it.get(30, TimeUnit.SECONDS) }).containsOnly(200)
+                return calls.map { it.get(30, TimeUnit.SECONDS) }
             } finally {
                 executor.shutdownNow()
             }
-            assertThat(likeState(call("GET", like(content), bob)).path("likeCount").asLong()).isEqualTo(1)
-            assertThat(likeEvents(content, aliceId)).hasSize(1)
         }
 
         @Test
@@ -223,6 +243,123 @@ class PreferenceApiTest
             assertThat(call("DELETE", review(content, id), alice).statusCode()).isEqualTo(204)
             assertThat(reviewEvents(id).map { it.at("/data/visibility").asText() })
                 .containsExactly("PUBLIC", "FOLLOWERS", "PRIVATE", "PRIVATE")
+        }
+
+        @Test
+        fun `FOLLOWERS responds to follow changes and checks visibility before ownership`() {
+            val content = seed()
+            val id = createReview(content, alice, "FOLLOWERS")
+            social.following = setOf(bobId to aliceId)
+            assertThat(call("GET", review(content, id), bob).statusCode()).isEqualTo(200)
+            assertThat(pageIds(content, bob, 1)).containsExactly(id)
+            assertProblem(patch(content, id, bob, REVIEW, "\"9\""), 403, "AUTH_FORBIDDEN")
+            assertProblem(call("DELETE", review(content, id), bob), 403, "AUTH_FORBIDDEN")
+            social.following = setOf(aliceId to bobId)
+            assertHidden(content, id, bob)
+            assertThat(pageIds(content, bob, 0)).isEmpty()
+            assertThat(call("GET", review(content, id), alice).statusCode()).isEqualTo(200)
+        }
+
+        @Test
+        fun `one block hides public reviews in both directions like missing reviews`() {
+            val content = seed()
+            val first = createReview(content, alice)
+            val second = createReview(content, bob)
+            social.blocks = setOf(aliceId to bobId)
+            assertHidden(content, first, bob)
+            assertHidden(content, second, alice)
+            assertThat(pageIds(content, alice, 1)).containsExactly(first)
+            assertThat(pageIds(content, bob, 1)).containsExactly(second)
+        }
+
+        @Test
+        fun `social failure hides others including public reviews and preserves own private review`() {
+            val content = seed()
+            val own = createReview(content, bob, "PRIVATE")
+            val publicId = createReview(content, alice)
+            val followers = createReview(content, MockIssuer.user(RW), "FOLLOWERS")
+            social.unavailable()
+            assertHidden(content, publicId, bob)
+            assertHidden(content, followers, bob)
+            assertThat(pageIds(content, bob, 1)).containsExactly(own)
+            assertThat(call("GET", review(content, own), bob).statusCode()).isEqualTo(200)
+            assertThat(call("DELETE", review(content, own), bob).statusCode()).isEqualTo(204)
+        }
+
+        @Test
+        fun `list batches all active non-self authors before pagination including private reviews`() {
+            val content = seed()
+            createReview(content, alice)
+            val publicId = newId()
+            val hidden = createReview(content, bob)
+            db
+                .sql("UPDATE content_user_review SET hidden_at = now() WHERE id = ?")
+                .param(UUID.fromString(hidden))
+                .update()
+            val authors = List(101) { newId() }
+            authors.forEachIndexed { index, author ->
+                db
+                    .sql(
+                        """
+                        INSERT INTO content_user_review (id, content_id, author_id, body, version, created_at, updated_at, visibility)
+                        VALUES (?, ?, ?, 'review', 1, now(), now(), ?)
+                        """.trimIndent(),
+                    ).param(if (index == 0) publicId else newId())
+                    .param(content)
+                    .param(author)
+                    .param(if (index == 0) "PUBLIC" else "PRIVATE")
+                    .update()
+            }
+            assertThat(pageIds(content, alice, 2)).containsExactly(publicId.toString())
+            val batches = social.requests()
+            assertThat(batches.map { it.required("viewerId").asText() }).containsOnly(aliceId.toString())
+            assertThat(batches.map { it.required("authorIds").size() }).containsExactlyInAnyOrder(100, 1)
+            assertThat(batches.flatMap { batch -> batch.required("authorIds").map { UUID.fromString(it.asText()) } })
+                .containsExactlyInAnyOrderElementsOf(authors)
+            assertHidden(content, hidden, alice)
+        }
+
+        private fun createReview(
+            content: UUID,
+            token: String,
+            visibility: String = "PUBLIC",
+        ): String {
+            val body = """{"body":"후기","visibility":"$visibility"}"""
+            return reviewBody(call("POST", reviews(content), token, body)).required("reviewId").asText()
+        }
+
+        private fun pageIds(
+            content: UUID,
+            token: String,
+            total: Int,
+        ): List<String> {
+            val response = call("GET", "${reviews(content)}?size=1", token)
+            assertThat(response.statusCode()).isEqualTo(200)
+            val page = json.readTree(response.body())
+            assertThat(page.requiredAt("/page/totalElements").asInt()).isEqualTo(total)
+            assertThat(page.requiredAt("/page/totalPages").asInt()).isEqualTo(total)
+            assertThat(page.required("items")).hasSize(minOf(total, 1))
+            return page.required("items").map { it.required("reviewId").asText() }
+        }
+
+        private fun assertHidden(
+            content: UUID,
+            id: String,
+            token: String,
+        ) {
+            val path = review(content, id)
+            val headers = mapOf("traceparent" to TRACEPARENT, "If-Match" to "\"9\"")
+            for (method in listOf("GET", "PATCH", "DELETE")) {
+                val body = REVIEW.takeIf { method == "PATCH" }
+                val missingPath = review(content, newId().toString())
+                val missing = call(method, missingPath, token, body, MERGE, headers)
+                val hidden = call(method, path, token, body, MERGE, headers)
+                assertProblem(missing, 404, "CONTENT_REVIEW_NOT_FOUND")
+                assertProblem(hidden, 404, "CONTENT_REVIEW_NOT_FOUND")
+                assertThat(hidden.body()).isEqualTo(missing.body().replace(missingPath, path))
+                assertThat(hidden.headers().map().filterKeys { it != "date" })
+                    .isEqualTo(missing.headers().map().filterKeys { it != "date" })
+            }
         }
 
         @Test
@@ -424,6 +561,12 @@ class PreferenceApiTest
         }
 
         companion object {
+            private val social = WireMockSocial()
+
+            @JvmStatic
+            @AfterAll
+            fun stopSocial() = social.shutdownServer()
+
             private const val RW = "content.catalog:read content.catalog:write"
             private const val MERGE = "application/merge-patch+json"
             private const val REVIEW = """{"body":"후기"}"""
@@ -438,6 +581,7 @@ class PreferenceApiTest
             @JvmStatic
             @DynamicPropertySource
             fun properties(registry: DynamicPropertyRegistry) {
+                social.register(registry)
                 TestDatabase.register(registry)
                 registry.add("spring.flyway.init-sqls") { "CREATE SCHEMA IF NOT EXISTS preference_test" }
                 registry.add("spring.flyway.default-schema") { "preference_test" }
