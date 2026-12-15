@@ -35,8 +35,10 @@ class SocialReviewRelationships(
     override fun lookup(
         viewerId: UUID,
         authorIds: List<UUID>,
+        deadlineNanos: Long?,
     ): Map<UUID, ReviewRelationship> {
-        val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs)
+        val limit = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs)
+        val deadline = deadlineNanos?.let { minOf(it, limit) } ?: limit
         val task = FutureTask { fetch(viewerId, authorIds, deadline) }
         Thread.startVirtualThread(task)
         try {

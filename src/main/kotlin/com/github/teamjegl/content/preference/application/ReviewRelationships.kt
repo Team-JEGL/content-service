@@ -12,5 +12,6 @@ interface ReviewRelationships {
     fun lookup(
         viewerId: UUID,
         authorIds: List<UUID>,
+        deadlineNanos: Long? = null,
     ): Map<UUID, ReviewRelationship>
 }

@@ -36,7 +36,12 @@ class JdbcContentStore(
 
     override fun find(id: UUID): Content? = select("SELECT $COLUMNS FROM content WHERE id = ?", id)
 
-    override fun lock(id: UUID): Content? {
+    override fun lock(
+        id: UUID,
+        shared: Boolean,
+    ): Content? {
+        // Preference writes need stable visibility, but may proceed concurrently with one another.
+        if (shared) return select("SELECT $COLUMNS FROM content WHERE id = ? FOR SHARE", id)
         val locked =
             db
                 .sql("SELECT id FROM content WHERE id = ? FOR NO KEY UPDATE")

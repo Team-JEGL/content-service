@@ -22,6 +22,7 @@ import com.github.teamjegl.content.shared.event.ContentOutbox
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.transaction.support.TransactionTemplate
 import java.time.Clock
 import java.time.temporal.ChronoUnit
 import java.util.UUID
@@ -47,20 +48,16 @@ interface PreferenceStore {
     /** Inserts a review; false when the author already has a live review of the content. */
     fun insertReview(review: ContentReview): Boolean
 
-    fun findReview(reviewId: UUID): ContentReview?
-
-    /** Reads the review `FOR UPDATE`. */
-    fun lockReview(reviewId: UUID): ContentReview?
+    fun findReview(
+        contentId: UUID,
+        reviewId: UUID,
+        lock: Boolean = false,
+    ): ContentReview?
 
     fun updateReview(review: ContentReview)
 
-    /** Live reviews of the content, newest first (creation time, then id, both descending). */
-    fun reviews(
-        contentId: UUID,
-        page: PageRequest,
-        viewerId: UUID,
-        ownOnly: Boolean,
-    ): Page<ContentReview>
+    /** Live, unmoderated reviews, newest first with descending id as tie-breaker. */
+    fun reviews(contentId: UUID): List<ContentReview>
 }
 
 /**
@@ -76,6 +73,8 @@ class PreferenceService(
     private val store: PreferenceStore,
     private val outbox: ContentOutbox,
     private val clock: Clock,
+    private val access: ReviewAccess,
+    private val transactions: TransactionTemplate,
 ) {
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun likeState(
@@ -116,7 +115,7 @@ class PreferenceService(
         val ownOnly = privateTarget(contentId, context.viewer, lock = true)
         val userId = context.viewer.principal.id
         val current = store.lockLike(contentId, userId)
-        if (ownOnly && current == null) throw contentNotFound()
+        if (ownOnly && current?.active != true) throw contentNotFound()
         val removed = current?.remove(clock.writeTime())
         if (removed != null) {
             store.updateLike(removed)
@@ -132,23 +131,21 @@ class PreferenceService(
         viewer: Viewer,
     ): Page<ContentReview> {
         val ownOnly = privateTarget(contentId, viewer)
-        val reviews = store.reviews(contentId, page, viewer.principal.id, ownOnly)
+        val reviews = access.page(store.reviews(contentId), page, viewer.principal.id, ownOnly)
         if (ownOnly && reviews.totalElements == 0L) throw contentNotFound()
         return reviews
     }
 
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     fun review(
         contentId: UUID,
         reviewId: UUID,
         viewer: Viewer,
-    ): ContentReview {
-        val ownOnly = privateTarget(contentId, viewer)
-        val review = store.findReview(reviewId)?.takeIf { it.contentId == contentId && !it.deleted }
-        val viewerId = viewer.principal.id
-        if (ownOnly && review?.authorId != viewerId) throw contentNotFound()
-        return review?.takeIf { it.visibleTo(viewerId) } ?: throw reviewNotFound()
-    }
+    ): ContentReview =
+        access.single(contentId, reviewId, viewer.principal.id) { review, visible ->
+            val ownOnly = privateTarget(contentId, viewer)
+            if (ownOnly && (review?.authorId != viewer.principal.id || review.deleted)) throw contentNotFound()
+            review?.takeIf { visible && !it.deleted } ?: throw reviewNotFound()
+        }
 
     @Transactional
     fun writeReview(
@@ -165,7 +162,6 @@ class PreferenceService(
         return review
     }
 
-    @Transactional
     fun editReview(
         contentId: UUID,
         reviewId: UUID,
@@ -173,47 +169,51 @@ class PreferenceService(
         visibility: ReviewVisibility?,
         ifMatch: String?,
         context: WriteContext,
-    ): ContentReview {
-        requirePublicTarget(contentId, context.viewer)
-        val current = ownReview(contentId, reviewId, context.viewer, ownOnly = false)
-        if (current.deleted) throw reviewNotFound()
-        if (ifMatch != null && !ETags.matches(ifMatch, current.version)) throw PreconditionFailed()
-        val edited =
-            current.edit(body ?: current.body, clock.writeTime(), visibility ?: current.visibility) ?: return current
-        store.updateReview(edited)
-        outbox.append(PreferenceEvents.reviewed(edited, context.traceparent))
-        return edited
-    }
+    ): ContentReview =
+        changeReview(contentId, reviewId, context, editing = true) { current ->
+            if (current.deleted) throw reviewNotFound()
+            if (ifMatch != null && !ETags.matches(ifMatch, current.version)) throw PreconditionFailed()
+            current.edit(body ?: current.body, clock.writeTime(), visibility ?: current.visibility)
+        }
 
-    /** Deleting the caller's already deleted review succeeds again without a new version or event. */
-    @Transactional
     fun deleteReview(
         contentId: UUID,
         reviewId: UUID,
         context: WriteContext,
     ) {
-        val ownOnly = privateTarget(contentId, context.viewer, lock = true)
-        val current = ownReview(contentId, reviewId, context.viewer, ownOnly)
-        if (current.deleted) return
-        val deleted = current.delete(clock.writeTime())
-        store.updateReview(deleted)
-        outbox.append(PreferenceEvents.reviewed(deleted, context.traceparent))
+        changeReview(contentId, reviewId, context, editing = false) { current ->
+            if (current.deleted) null else current.delete(clock.writeTime())
+        }
     }
 
-    /** Locks the review and checks ownership without revealing reviews the caller cannot see. */
-    private fun ownReview(
+    private fun changeReview(
         contentId: UUID,
         reviewId: UUID,
-        viewer: Viewer,
-        ownOnly: Boolean,
+        context: WriteContext,
+        editing: Boolean,
+        change: (ContentReview) -> ContentReview?,
     ): ContentReview {
-        val review = store.lockReview(reviewId)?.takeIf { it.contentId == contentId }
-        val viewerId = viewer.principal.id
-        if (review?.authorId == viewerId) return review
-        throw when {
-            ownOnly -> contentNotFound()
-            review == null || review.deleted || !review.visibleTo(viewerId) -> reviewNotFound()
-            else -> ContentForbidden()
+        val viewerId = context.viewer.principal.id
+        return access.single(contentId, reviewId, viewerId) { candidate, visible ->
+            // Keep network I/O and timing padding outside the write transaction.
+            checkNotNull(
+                transactions.execute {
+                    val ownOnly = privateTarget(contentId, context.viewer, lock = true)
+                    val denial =
+                        when {
+                            ownOnly && (editing || candidate?.authorId != viewerId) -> contentNotFound()
+                            !visible || candidate == null -> reviewNotFound()
+                            candidate.authorId != viewerId -> ContentForbidden()
+                            else -> null
+                        }
+                    if (denial != null) throw denial
+                    val current = store.findReview(contentId, reviewId, lock = true) ?: throw reviewNotFound()
+                    val updated = change(current) ?: return@execute current
+                    store.updateReview(updated)
+                    outbox.append(PreferenceEvents.reviewed(updated, context.traceparent))
+                    updated
+                },
+            )
         }
     }
 
@@ -230,7 +230,7 @@ class PreferenceService(
         lock: Boolean = false,
     ): Boolean {
         val content =
-            (if (lock) contents.lock(contentId) else contents.find(contentId))
+            (if (lock) contents.lock(contentId, shared = true) else contents.find(contentId))
                 ?.takeIf { it.reviewStatus == ReviewStatus.APPROVED || it.visibleTo(viewer) }
                 ?: throw contentNotFound()
         if (content.reviewStatus != ReviewStatus.APPROVED) throw ContentConflict(NOT_APPROVED)
