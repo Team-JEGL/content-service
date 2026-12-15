@@ -12,7 +12,11 @@ import org.junit.jupiter.api.Test
 import tools.jackson.databind.json.JsonMapper
 import java.net.InetSocketAddress
 import java.net.URLDecoder
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneOffset
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -62,7 +66,62 @@ class SocialReviewRelationshipsTest {
     @AfterEach
     fun stop() = server.stop(0)
 
-    private fun adapter(budget: Long = 3000) = SocialReviewRelationships(origin, tokenUrl, jwk, "svc-content", budget)
+    private fun adapter(
+        budget: Long = 3000,
+        maxConcurrent: Int = 32,
+        clock: Clock = Clock.systemUTC(),
+    ) = SocialReviewRelationships(origin, tokenUrl, jwk, "svc-content", budget, maxConcurrent, clock)
+
+    @Test
+    fun refreshesAtSixtySecondsBeforeExpiry() {
+        val clock = TestClock()
+        val client = adapter(clock = clock)
+        assertEquals(2, client.lookup(viewer, authors).size)
+        token = token.replace("test", "renewed")
+        clock.now = Instant.EPOCH.plusSeconds(239)
+        assertEquals(2, client.lookup(viewer, authors).size)
+        clock.now = Instant.EPOCH.plusSeconds(240)
+        assertEquals(2, client.lookup(viewer, authors).size)
+        assertEquals(listOf("Bearer test", "Bearer test", "Bearer renewed"), headers.toList())
+        assertEquals(2, forms.size)
+    }
+
+    @Test
+    fun timedOutWorkerHoldsPermitUntilExit() {
+        val started = CompletableFuture<Thread>()
+        val release = CompletableFuture<Unit>()
+        val clock =
+            TestClock {
+                if (started.complete(Thread.currentThread())) release.join()
+            }
+        val client = adapter(maxConcurrent = 1, clock = clock)
+        try {
+            val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500)
+            assertTrue(client.lookup(viewer, authors, deadline).isEmpty())
+            assertTrue(started.get(1, TimeUnit.SECONDS).isAlive)
+            assertTrue(client.lookup(viewer, authors).isEmpty())
+            assertTrue(forms.isEmpty())
+        } finally {
+            release.complete(Unit)
+        }
+        started.get(1, TimeUnit.SECONDS).join(2000)
+        assertEquals(2, client.lookup(viewer, authors).size)
+    }
+
+    private class TestClock(
+        private val beforeRead: () -> Unit = {},
+    ) : Clock() {
+        var now: Instant = Instant.EPOCH
+
+        override fun instant(): Instant {
+            beforeRead()
+            return now
+        }
+
+        override fun getZone() = ZoneOffset.UTC
+
+        override fun withZone(zone: java.time.ZoneId): Clock = fixed(now, zone)
+    }
 
     @Test
     fun signsClientAssertionAndCachesOnlyToken() {

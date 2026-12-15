@@ -13,10 +13,13 @@ import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
 import java.net.http.HttpResponse
+import java.time.Clock
 import java.time.Duration
 import java.util.UUID
 import java.util.concurrent.ExecutionException
 import java.util.concurrent.FutureTask
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.Semaphore
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.TimeoutException
 
@@ -27,8 +30,11 @@ class SocialReviewRelationships(
     @Value("\${content.social.client-secret:}") clientSecret: String,
     @Value("\${content.social.client-id:svc-content}") clientId: String,
     @Value("\${content.social.budget-ms:500}") private val budgetMs: Long,
+    @Value("\${content.social.max-concurrent:32}") maxConcurrent: Int,
+    clock: Clock,
 ) : ReviewRelationships {
-    private val tokens = SocialTokens(tokenUrl, clientSecret, clientId)
+    private val permits = Semaphore(maxConcurrent)
+    private val tokens = SocialTokens(tokenUrl, clientSecret, clientId, clock)
     private val logger = LoggerFactory.getLogger(javaClass)
 
     // Bound the entire operation, including lock contention, signing, DNS and response body reads.
@@ -39,21 +45,39 @@ class SocialReviewRelationships(
     ): Map<UUID, ReviewRelationship> {
         val limit = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(budgetMs)
         val deadline = deadlineNanos?.let { minOf(it, limit) } ?: limit
-        val task = FutureTask { fetch(viewerId, authorIds, deadline) }
+        val task =
+            FutureTask {
+                // Cancellation can finish the caller before the worker stops doing I/O.
+                if (!permits.tryAcquire()) throw RejectedExecutionException()
+                try {
+                    fetch(viewerId, authorIds, deadline)
+                } finally {
+                    permits.release()
+                }
+            }
         Thread.startVirtualThread(task)
         try {
             return task.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)
-        } catch (_: InterruptedException) {
+        } catch (failure: InterruptedException) {
+            logFailure(failure)
             Thread.currentThread().interrupt()
-        } catch (_: TimeoutException) {
-            logger.warn("Social lookup deadline exceeded")
-        } catch (_: ExecutionException) {
-            // Exceptions can include credentials or fragments of the response.
-            logger.warn("Social lookup failed")
+        } catch (failure: TimeoutException) {
+            logFailure(failure)
+        } catch (failure: ExecutionException) {
+            logFailure(failure.cause ?: failure)
         } finally {
             task.cancel(true)
         }
         return emptyMap()
+    }
+
+    private fun logFailure(failure: Throwable) {
+        // Exception messages and stack traces can contain credentials or response bodies.
+        if (failure is SocialHttpException) {
+            logger.warn("Social lookup failed with HTTP {}", failure.status)
+        } else {
+            logger.warn("Social lookup failed with {}", failure.javaClass.simpleName)
+        }
     }
 
     private fun fetch(
@@ -112,8 +136,12 @@ internal fun send(
         HttpResponse.BodyHandlers.limiting(HttpResponse.BodyHandlers.ofByteArray(), MAX_RESPONSE_BYTES),
     )
 
+private class SocialHttpException(
+    val status: Int,
+) : RuntimeException()
+
 internal fun json(response: HttpResponse<ByteArray>): JsonNode {
-    require(response.statusCode() == java.net.HttpURLConnection.HTTP_OK)
+    if (response.statusCode() != java.net.HttpURLConnection.HTTP_OK) throw SocialHttpException(response.statusCode())
     val type =
         response
             .headers()

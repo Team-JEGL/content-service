@@ -8,6 +8,7 @@ import com.nimbusds.jwt.JWTClaimsSet
 import com.nimbusds.jwt.SignedJWT
 import java.net.URLEncoder
 import java.net.http.HttpRequest
+import java.time.Clock
 import java.time.Instant
 import java.util.Date
 import java.util.UUID
@@ -19,6 +20,7 @@ internal class SocialTokens(
     private val tokenUrl: String,
     private val clientSecret: String,
     private val clientId: String,
+    private val clock: Clock,
 ) {
     class Token(
         val value: String,
@@ -33,10 +35,10 @@ internal class SocialTokens(
     }
 
     fun current(deadline: Long): Token {
-        cached.get()?.takeIf { Instant.now() < it.refreshAt }?.let { return it }
+        cached.get()?.takeIf { clock.instant() < it.refreshAt }?.let { return it }
         check(lock.tryLock(deadline - System.nanoTime(), TimeUnit.NANOSECONDS))
         try {
-            val now = Instant.now()
+            val now = clock.instant()
             return cached.get()?.takeIf { now < it.refreshAt } ?: issue(now, deadline).also(cached::set)
         } finally {
             lock.unlock()
