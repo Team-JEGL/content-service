@@ -20,6 +20,8 @@ class ReviewAccessTest {
     private val viewer = newId()
     private val content = newId()
     private val calls = mutableListOf<List<UUID>>()
+    private var delayFirstBatch = false
+    private val deadlines = mutableListOf<Long?>()
     private val results = mutableMapOf<UUID, ReviewRelationship>()
     private val relationships =
         object : ReviewRelationships {
@@ -30,11 +32,13 @@ class ReviewAccessTest {
             ): Map<UUID, ReviewRelationship> {
                 assertThat(viewerId).isEqualTo(viewer)
                 calls.add(authorIds)
+                deadlines.add(deadlineNanos)
+                if (delayFirstBatch && calls.size == 1) Thread.sleep(150)
                 return results.filterKeys { it in authorIds }
             }
         }
     private val store = mock(PreferenceStore::class.java)
-    private val access = ReviewAccess(store, relationships, 1, 5)
+    private val access = ReviewAccess(store, relationships, 500, 750)
 
     @Test
     fun paddingMustLeaveTimeAfterLookupTimeout() {
@@ -44,6 +48,7 @@ class ReviewAccessTest {
 
     @Test
     fun missingAndOwnReviewsBothUseOnePlaceholderAndWaitForTheBudget() {
+        val access = ReviewAccess(store, relationships, 1, 5)
         val own = review(ReviewVisibility.PRIVATE, viewer)
         `when`(store.findReview(content, own.reviewId)).thenReturn(own)
         val start = System.nanoTime()
@@ -79,6 +84,28 @@ class ReviewAccessTest {
         assertThat(page.items).containsExactly(own)
         assertThat(page.totalElements).isEqualTo(2)
         assertThat(calls.map { it.size }).containsExactly(100, 1)
+        assertThat(deadlines).doesNotContainNull().containsOnly(deadlines.first())
+    }
+
+    @Test
+    fun expiredSnapshotBudgetSkipsAllBatchesButKeepsOwnReview() {
+        val own = review(ReviewVisibility.PRIVATE, viewer)
+        val candidates = List(101) { review() } + own
+        val page = access.page(candidates, PageRequest(0, 10), viewer, System.nanoTime() - 500_000_000L)
+        assertThat(calls).isEmpty()
+        assertThat(page.items).containsExactly(own)
+        assertThat(page.totalElements).isEqualTo(1)
+    }
+
+    @Test
+    fun lateResultsAreDiscardedAndRemainingBatchesAreSkipped() {
+        val candidates = List(101) { review() }
+        results[candidates.first().authorId] = ReviewRelationship(false, false)
+        delayFirstBatch = true
+        val page = ReviewAccess(store, relationships, 100, 750).page(candidates, PageRequest(0, 10), viewer)
+        assertThat(calls.single()).hasSize(100)
+        assertThat(page.items).isEmpty()
+        assertThat(page.totalElements).isZero()
     }
 
     private fun review(
