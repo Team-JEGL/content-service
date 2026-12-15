@@ -139,6 +139,7 @@ class PreferenceService(
         viewer: Viewer,
     ): Page<ContentReview> {
         val viewerId = viewer.principal.id
+        val startedAt = System.nanoTime()
         // End the database snapshot before waiting for token issuance or relationship batches.
         val candidates =
             checkNotNull(
@@ -149,7 +150,7 @@ class PreferenceService(
                     rows
                 },
             )
-        return access.page(candidates, page, viewerId)
+        return access.page(candidates, page, viewerId, startedAt)
     }
 
     fun review(
