@@ -36,18 +36,15 @@ internal class SocialMetrics {
 
 @Component
 class SocialReviewRelationships(
-    @Value("\${content.social.base-url:}") private val baseUrl: String,
-    @Value("\${content.social.token-url:}") tokenUrl: String,
-    @Value("\${content.social.client-secret:}") clientSecret: String,
-    @Value("\${content.social.client-id:svc-content}") clientId: String,
+    config: SocialConfiguration,
     @Value("\${content.social.budget-ms:500}") private val budgetMs: Long,
-    @Value("\${content.social.max-concurrent:32}") maxConcurrent: Int,
     clock: Clock,
     registry: MeterRegistry,
 ) : ReviewRelationships {
+    private val baseUrl = config.baseUrl
     private val permitTimeouts = registry.counter("content.social.lookup.permit.timeouts")
-    private val permits = Semaphore(maxConcurrent)
-    private val tokens = SocialTokens(tokenUrl, clientSecret, clientId, clock)
+    private val permits = Semaphore(config.maxConcurrent)
+    private val tokens = SocialTokens(config.tokenUrl, config.clientSecret, config.clientId, clock)
     private val logger = LoggerFactory.getLogger(javaClass)
 
     // Bound the entire operation, including lock contention, signing, DNS and response body reads.
@@ -84,7 +81,7 @@ class SocialReviewRelationships(
     ): T {
         val task =
             FutureTask {
-                if (deadline - System.nanoTime() <= 0) throw TimeoutException()
+                checkDeadline(deadline)
                 operation()
             }
         var started = false
@@ -100,12 +97,16 @@ class SocialReviewRelationships(
             started = true
             val result = task.get(deadline - System.nanoTime(), TimeUnit.NANOSECONDS)
             if (Thread.interrupted()) throw InterruptedException()
-            if (deadline - System.nanoTime() <= 0) throw TimeoutException()
+            checkDeadline(deadline)
             return result
         } finally {
             if (!started) permits.release()
             task.cancel(true)
         }
+    }
+
+    private fun checkDeadline(deadline: Long) {
+        if (deadline - System.nanoTime() <= 0) throw TimeoutException()
     }
 
     private class Progress {

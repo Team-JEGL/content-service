@@ -35,10 +35,11 @@ class ReviewAccess(
         val deadline = startedAt + lookupBudget
         val authors = candidates.map { it.authorId }.distinct().filterNot { it == viewer }
         val results = mutableMapOf<UUID, ReviewRelationship>()
-        for (batch in authors.asSequence().chunked(100)) {
-            if (Thread.currentThread().isInterrupted || deadline - System.nanoTime() <= 0) break
+
+        fun hasTime() = !Thread.currentThread().isInterrupted && deadline - System.nanoTime() > 0
+        for (batch in authors.asSequence().chunked(100).takeWhile { hasTime() }) {
             val result = relationships.lookup(viewer, batch, deadline)
-            if (Thread.currentThread().isInterrupted || deadline - System.nanoTime() <= 0) break
+            if (!hasTime()) break
             results.putAll(result)
         }
         val visible =

@@ -14,6 +14,7 @@ import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import org.slf4j.LoggerFactory
+import org.springframework.mock.env.MockEnvironment
 import tools.jackson.databind.json.JsonMapper
 import java.net.InetSocketAddress
 import java.net.URLDecoder
@@ -77,7 +78,12 @@ class SocialReviewRelationshipsTest {
         budget: Long = 3000,
         maxConcurrent: Int = 32,
         clock: Clock = Clock.systemUTC(),
-    ) = SocialReviewRelationships(origin, tokenUrl, jwk, "svc-content", budget, maxConcurrent, clock, registry)
+    ) = SocialReviewRelationships(
+        SocialConfiguration(MockEnvironment(), maxConcurrent, origin, tokenUrl, "svc-content", jwk),
+        budget,
+        clock,
+        registry,
+    )
 
     @Test
     fun refreshesAtSixtySecondsBeforeExpiry() {
@@ -202,7 +208,13 @@ class SocialReviewRelationshipsTest {
             assertTrue(client.lookup(viewer, authors).isEmpty())
             assertEquals(2, events.list.size)
             assertTrue(events.list.all { it.throwableProxy == null })
-            assertTrue(events.list.first().formattedMessage.matches(Regex("Social lookup failed stage=token with [A-Za-z]+Exception")))
+            val tokenFailure = Regex("Social lookup failed stage=token with [A-Za-z]+Exception")
+            assertTrue(
+                events.list
+                    .first()
+                    .formattedMessage
+                    .matches(tokenFailure),
+            )
             assertTrue(events.list.last().formattedMessage == "Social lookup failed stage=lookup with HTTP 401")
         } finally {
             logger.detachAppender(events)

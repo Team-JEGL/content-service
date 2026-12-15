@@ -7,13 +7,13 @@ import org.springframework.stereotype.Component
 
 @Component
 @Lazy(false)
-class SocialConfigurationValidation(
+class SocialConfiguration(
     environment: Environment,
-    @Value("\${content.social.max-concurrent:32}") maxConcurrent: Int,
-    @Value("\${content.social.base-url:}") baseUrl: String,
-    @Value("\${content.social.token-url:}") tokenUrl: String,
-    @Value("\${content.social.client-id:svc-content}") clientId: String,
-    @Value("\${content.social.client-secret:}") clientSecret: String,
+    @Value("\${content.social.max-concurrent:32}") val maxConcurrent: Int,
+    @Value("\${content.social.base-url:}") val baseUrl: String,
+    @Value("\${content.social.token-url:}") val tokenUrl: String,
+    @Value("\${content.social.client-id:svc-content}") val clientId: String,
+    @Value("\${content.social.client-secret:}") val clientSecret: String,
 ) {
     init {
         require(maxConcurrent > 0) { "content.social.max-concurrent must be positive" }
