@@ -381,6 +381,7 @@ class PreferenceApiTest
             assertThat(call("DELETE", review(content, id), alice).statusCode()).isEqualTo(204)
             assertThat(likeState(call("DELETE", like(content), alice)).path("likeCount").asLong()).isZero()
             assertProblem(call("GET", like(content), alice), 404, "CONTENT_NOT_FOUND")
+            assertProblem(call("DELETE", like(content), alice), 404, "CONTENT_NOT_FOUND")
             assertThat(likeState(call("GET", like(content), bob)).path("likeCount").asLong()).isEqualTo(1)
         }
 
