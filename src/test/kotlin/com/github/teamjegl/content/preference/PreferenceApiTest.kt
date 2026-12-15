@@ -8,6 +8,7 @@ import com.github.teamjegl.content.TestDatabase
 import com.github.teamjegl.content.event.ContentEventContract
 import com.github.teamjegl.content.shared.domain.newId
 import org.assertj.core.api.Assertions.assertThat
+import org.awaitility.Awaitility.await
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
@@ -30,7 +31,14 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
-@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
+@SpringBootTest(
+    webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+    properties = [
+        "server.tomcat.threads.max=2",
+        "server.tomcat.threads.min-spare=1",
+        "spring.datasource.hikari.maximum-pool-size=2",
+    ],
+)
 class PreferenceApiTest
     @Autowired
     constructor(
@@ -88,6 +96,25 @@ class PreferenceApiTest
             assertThat(state.path("liked").asBoolean()).isFalse()
             assertThat(state.path("likeCount").asLong()).isZero()
             assertThat(likeEvents(content, aliceId)).isEmpty()
+        }
+
+        @Test
+        fun `padded reviews leave the server and database available for unrelated requests`() {
+            val content = seed()
+            val path = review(content, createReview(content, alice))
+            // Warm token issuance and the unrelated endpoint before measuring completion order.
+            assertThat(call("GET", path, alice).statusCode()).isEqualTo(200)
+            assertThat(call("GET", like(content), bob).statusCode()).isEqualTo(200)
+            social.reset()
+            Executors.newVirtualThreadPerTaskExecutor().use { clients ->
+                val pending = List(4) { clients.submit<Int> { call("GET", path, alice).statusCode() } }
+                await().pollInterval(Duration.ofMillis(10)).atMost(Duration.ofSeconds(5)).until {
+                    social.requests().size == pending.size
+                }
+                assertThat(call("GET", like(content), bob).statusCode()).isEqualTo(200)
+                assertThat(pending.none { it.isDone }).isTrue()
+                pending.forEach { assertThat(it.get(5, TimeUnit.SECONDS)).isEqualTo(200) }
+            }
         }
 
         @Test

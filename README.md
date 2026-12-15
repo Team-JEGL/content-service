@@ -82,7 +82,8 @@ Java 25와 Docker가 있는 환경에서 `./gradlew build`를 실행합니다. `
 - 후기 목록은 작성 시각 내림차순(같으면 `reviewId` 내림차순) Offset 페이지이며 작성자 `PrincipalRef`를 포함합니다. 집계는 조회 가능한 후기만 셉니다.
 - 후기 공개 범위는 기본값 `PUBLIC`, 활성 팔로워에게도 보이는 `FOLLOWERS`, 작성자만 보는 `PRIVATE`입니다. 양방향 차단 또는 관계 확인 실패 시 타인의 공개 후기도 숨깁니다. 숨긴 후기와 `hidden_at`이 설정된 후기는 목록·집계에서 제외하고 단건에서는 없는 후기와 동일하게 처리합니다.
 - D-V41-46이 기존 이벤트 기반 조회 모델 제안을 대체했습니다. Social 내부 API로 요청마다 작성자를 최대 100명씩 확인합니다. 관계는 저장하지 않으며 서비스 토큰만 캐시합니다.
-- `CONTENT_SOCIAL_BASE_URL`은 Social 원점, `CONTENT_SOCIAL_TOKEN_URL`은 인증 서버 토큰 URL입니다. `CONTENT_SOCIAL_CLIENT_ID`(기본 `svc-content`)와 `CONTENT_SOCIAL_CLIENT_SECRET`(kid 포함 RSA 비공개 JWK JSON)으로 client_credentials의 private_key_jwt 인증을 수행합니다. `CONTENT_SOCIAL_BUDGET_MS`(기본 500)는 토큰 발급을 포함한 묶음별 제한 시간이며 단건 응답 대기 기준입니다.
+- `CONTENT_SOCIAL_BASE_URL`은 Social 원점, `CONTENT_SOCIAL_TOKEN_URL`은 인증 서버 토큰 URL입니다. `CONTENT_SOCIAL_CLIENT_ID`(기본 `svc-content`)와 `CONTENT_SOCIAL_CLIENT_SECRET`(kid 포함 RSA 비공개 JWK JSON)으로 client_credentials의 private_key_jwt 인증을 수행합니다. `CONTENT_SOCIAL_BUDGET_MS`(기본 500)는 토큰 발급을 포함한 묶음별 제한 시간(ms)입니다. 동시에 처리하는 묶음은 `CONTENT_SOCIAL_MAX_CONCURRENT`(기본 32)까지이며 초과 시 확인 실패로 처리합니다.
+- 후기 단건 조회·수정·삭제는 요청 가상 스레드에서 `CONTENT_REVIEW_PADDING_MS`(기본 750ms)까지 기다립니다. 이 값은 social 제한 시간보다 커야 합니다. 기본 설정은 타임아웃 이후 DB 작업에 250ms를 남깁니다. 관계 조회와 패딩 중에는 DB 연결을 보유하지 않습니다.
 
 `content.preference.events`(E1-D09 v2 규칙, `data.version` 필수, D-V41-25 전달 규칙):
 

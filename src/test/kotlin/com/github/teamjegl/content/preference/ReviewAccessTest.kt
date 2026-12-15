@@ -10,6 +10,7 @@ import com.github.teamjegl.content.shared.domain.PageRequest
 import com.github.teamjegl.content.shared.domain.newId
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.assertThrows
 import org.mockito.Mockito.mock
 import org.mockito.Mockito.`when`
 import java.time.Instant
@@ -33,7 +34,13 @@ class ReviewAccessTest {
             }
         }
     private val store = mock(PreferenceStore::class.java)
-    private val access = ReviewAccess(store, relationships, 1)
+    private val access = ReviewAccess(store, relationships, 1, 5)
+
+    @Test
+    fun paddingMustLeaveTimeAfterLookupTimeout() {
+        assertThrows<IllegalArgumentException> { ReviewAccess(store, relationships, 500, 500) }
+        assertThrows<IllegalArgumentException> { ReviewAccess(store, relationships, 500, 400) }
+    }
 
     @Test
     fun missingAndOwnReviewsBothUseOnePlaceholderAndWaitForTheBudget() {
@@ -42,7 +49,7 @@ class ReviewAccessTest {
         val start = System.nanoTime()
         assertThat(access.single(content, newId(), viewer) { _, visible -> visible }).isFalse()
         assertThat(access.single(content, own.reviewId, viewer) { _, visible -> visible }).isTrue()
-        assertThat(System.nanoTime() - start).isGreaterThanOrEqualTo(2_000_000L)
+        assertThat(System.nanoTime() - start).isGreaterThanOrEqualTo(10_000_000L)
         assertThat(calls).containsExactly(listOf(viewer), listOf(viewer))
     }
 

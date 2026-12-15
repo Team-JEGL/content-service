@@ -1,4 +1,7 @@
 spring:
+  threads:
+    virtual:
+      enabled: true
   application:
     name: content-service
   kafka:
@@ -28,3 +31,6 @@ content:
     client-secret: ${CONTENT_SOCIAL_CLIENT_SECRET:}
     client-id: ${CONTENT_SOCIAL_CLIENT_ID:svc-content}
     budget-ms: ${CONTENT_SOCIAL_BUDGET_MS:500}
+    max-concurrent: ${CONTENT_SOCIAL_MAX_CONCURRENT:32}
+  review:
+    padding-ms: ${CONTENT_REVIEW_PADDING_MS:750}

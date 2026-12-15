@@ -14,9 +14,17 @@ import java.util.concurrent.locks.LockSupport
 class ReviewAccess(
     private val store: PreferenceStore,
     private val relationships: ReviewRelationships,
-    @Value("\${content.social.budget-ms:500}") budgetMs: Long,
+    @Value("\${content.social.budget-ms:500}") socialBudgetMs: Long,
+    @Value("\${content.review.padding-ms:750}") paddingMs: Long,
 ) {
-    private val budget = TimeUnit.MILLISECONDS.toNanos(budgetMs.also { require(it > 0) })
+    init {
+        require(socialBudgetMs > 0 && paddingMs > socialBudgetMs) {
+            "Review padding must exceed the positive social timeout"
+        }
+    }
+
+    private val lookupBudget = TimeUnit.MILLISECONDS.toNanos(socialBudgetMs)
+    private val padding = TimeUnit.MILLISECONDS.toNanos(paddingMs)
 
     fun page(
         candidates: List<ContentReview>,
@@ -45,13 +53,13 @@ class ReviewAccess(
         try {
             val review = store.findReview(contentId, reviewId)
             val author = review?.takeUnless { it.deleted }?.authorId ?: viewer
-            val result = relationships.lookup(viewer, listOf(author), start + budget)
+            val result = relationships.lookup(viewer, listOf(author), start + lookupBudget)
             val visible = review?.authorId == viewer || review?.visibleToOther(result[author]) == true
             return respond(review, visible)
         } finally {
             // A spurious wakeup must not reveal a fast path.
             while (!Thread.currentThread().isInterrupted) {
-                val remaining = budget - (System.nanoTime() - start)
+                val remaining = padding - (System.nanoTime() - start)
                 if (remaining <= 0) break
                 LockSupport.parkNanos(remaining)
             }
