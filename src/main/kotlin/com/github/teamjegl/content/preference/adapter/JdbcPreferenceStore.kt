@@ -5,8 +5,6 @@ import com.github.teamjegl.content.preference.domain.ContentLike
 import com.github.teamjegl.content.preference.domain.ContentReview
 import com.github.teamjegl.content.preference.domain.LikeState
 import com.github.teamjegl.content.preference.domain.ReviewVisibility
-import com.github.teamjegl.content.shared.domain.Page
-import com.github.teamjegl.content.shared.domain.PageRequest
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Repository
 import java.sql.ResultSet
@@ -84,20 +82,22 @@ class JdbcPreferenceStore(
             ).bindReview(review)
             .update() == 1
 
-    override fun findReview(reviewId: UUID): ContentReview? = selectReview("", reviewId)
-
-    override fun lockReview(reviewId: UUID): ContentReview? = selectReview(" FOR UPDATE", reviewId)
-
-    private fun selectReview(
-        lock: String,
+    override fun findReview(
+        contentId: UUID,
         reviewId: UUID,
-    ): ContentReview? =
-        db
-            .sql("SELECT $REVIEW_COLUMNS FROM content_user_review WHERE id = ?$lock")
+        lock: Boolean,
+    ): ContentReview? {
+        val suffix = if (lock) " FOR UPDATE" else ""
+        return db
+            .sql(
+                "SELECT $REVIEW_COLUMNS FROM content_user_review " +
+                    "WHERE content_id = ? AND id = ? AND hidden_at IS NULL$suffix",
+            ).param(contentId)
             .param(reviewId)
             .query { row, _ -> review(row) }
             .optional()
             .orElse(null)
+    }
 
     override fun updateReview(review: ContentReview) {
         val updated =
@@ -116,40 +116,20 @@ class JdbcPreferenceStore(
 
     override fun reviews(
         contentId: UUID,
-        page: PageRequest,
-        viewerId: UUID,
-        ownOnly: Boolean,
-    ): Page<ContentReview> {
-        val filter =
-            """
-            content_id = :contentId AND deleted_at IS NULL
-            AND (author_id = :viewerId OR (NOT :ownOnly AND visibility = 'PUBLIC'))
-            """.trimIndent()
-        val total =
-            db
-                .sql("SELECT count(*) FROM content_user_review WHERE $filter")
-                .param("contentId", contentId)
-                .param("viewerId", viewerId)
-                .param("ownOnly", ownOnly)
-                .query(Long::class.java)
-                .single()
-        val items =
-            db
-                .sql(
-                    """
-                    SELECT $REVIEW_COLUMNS FROM content_user_review
-                    WHERE $filter
-                    ORDER BY created_at DESC, id DESC
-                    LIMIT :limit OFFSET :offset
-                    """.trimIndent(),
-                ).param("contentId", contentId)
-                .param("viewerId", viewerId)
-                .param("ownOnly", ownOnly)
-                .param("limit", page.size)
-                .param("offset", page.offset)
-                .query { row, _ -> review(row) }
-                .list()
-        return Page(items, page, total)
+        onlyAuthor: UUID?,
+    ): List<ContentReview> {
+        val scope = if (onlyAuthor == null) "" else " AND author_id = :author"
+        return db
+            .sql(
+                """
+                SELECT $REVIEW_COLUMNS FROM content_user_review
+                WHERE content_id = :content AND deleted_at IS NULL AND hidden_at IS NULL$scope
+                ORDER BY created_at DESC, id DESC
+                """.trimIndent(),
+            ).param("content", contentId)
+            .apply { if (onlyAuthor != null) param("author", onlyAuthor) }
+            .query { row, _ -> review(row) }
+            .list()
     }
 
     private fun JdbcClient.StatementSpec.bindLike(like: ContentLike) =

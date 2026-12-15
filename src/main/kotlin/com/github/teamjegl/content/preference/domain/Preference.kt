@@ -74,8 +74,6 @@ data class ContentReview(
 
     val deleted: Boolean get() = deletedAt != null
 
-    fun visibleTo(viewerId: UUID): Boolean = authorId == viewerId || visibility == ReviewVisibility.PUBLIC
-
     /** Null when neither field changes. */
     fun edit(
         newBody: String,

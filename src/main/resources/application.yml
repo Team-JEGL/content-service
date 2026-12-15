@@ -1,4 +1,7 @@
 spring:
+  threads:
+    virtual:
+      enabled: true
   application:
     name: content-service
   kafka:
@@ -21,3 +24,13 @@ content:
   security:
     issuer: ${CONTENT_JWT_ISSUER}
     jwk-set-uri: ${CONTENT_JWT_JWK_SET_URI:}
+  social:
+    token-url: ${CONTENT_SOCIAL_TOKEN_URL:}
+    base-url: ${CONTENT_SOCIAL_BASE_URL:}
+    # Private RSA JWK for private_key_jwt. Never sent to the token endpoint.
+    client-secret: ${CONTENT_SOCIAL_CLIENT_SECRET:}
+    client-id: ${CONTENT_SOCIAL_CLIENT_ID:svc-content}
+    budget-ms: ${CONTENT_SOCIAL_BUDGET_MS:500}
+    max-concurrent: ${CONTENT_SOCIAL_MAX_CONCURRENT:32}
+  review:
+    padding-ms: ${CONTENT_REVIEW_PADDING_MS:750}

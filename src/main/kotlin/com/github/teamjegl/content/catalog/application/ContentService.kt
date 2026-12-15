@@ -27,10 +27,14 @@ interface ContentStore {
     fun find(id: UUID): Content?
 
     /**
-     * Reads the row with `FOR NO KEY UPDATE`: writes to one content item (and their outbox appends) run one at a
-     * time, while foreign key checks of other rows that reference it (`FOR KEY SHARE`) do not wait for them.
+     * Shared preference locks use `FOR SHARE` to keep visibility stable.
+     * By default, `FOR NO KEY UPDATE` serializes writes to one content item and their outbox appends,
+     * while foreign key checks of other rows that reference it (`FOR KEY SHARE`) do not wait for them.
      */
-    fun lock(id: UUID): Content?
+    fun lock(
+        id: UUID,
+        shared: Boolean = false,
+    ): Content?
 
     /**
      * Whether the category may take new content: null when it does not exist. Reads with `FOR SHARE`, so a concurrent
