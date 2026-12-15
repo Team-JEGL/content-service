@@ -1,14 +1,19 @@
 package com.github.teamjegl.content.preference.adapter
 
+import ch.qos.logback.classic.Logger
+import ch.qos.logback.classic.spi.ILoggingEvent
+import ch.qos.logback.core.read.ListAppender
 import com.github.teamjegl.content.preference.application.ReviewRelationship
 import com.nimbusds.jose.crypto.RSASSAVerifier
 import com.nimbusds.jose.jwk.gen.RSAKeyGenerator
 import com.nimbusds.jwt.SignedJWT
 import com.sun.net.httpserver.HttpServer
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import org.slf4j.LoggerFactory
 import tools.jackson.databind.json.JsonMapper
 import java.net.InetSocketAddress
 import java.net.URLDecoder
@@ -23,6 +28,8 @@ import java.util.concurrent.TimeUnit
 import kotlin.system.measureTimeMillis
 
 class SocialReviewRelationshipsTest {
+    private val registry = SimpleMeterRegistry()
+    private val timeouts get() = registry.get("content.social.lookup.permit.timeouts").counter().count()
     private val viewer = UUID.fromString("01a22161-fe80-7000-8000-00000000a001")
     private val first = UUID.fromString("01a22161-fe80-7000-8000-00000000a002")
     private val second = UUID.fromString("01a22161-fe80-7000-8000-00000000a003")
@@ -70,7 +77,7 @@ class SocialReviewRelationshipsTest {
         budget: Long = 3000,
         maxConcurrent: Int = 32,
         clock: Clock = Clock.systemUTC(),
-    ) = SocialReviewRelationships(origin, tokenUrl, jwk, "svc-content", budget, maxConcurrent, clock)
+    ) = SocialReviewRelationships(origin, tokenUrl, jwk, "svc-content", budget, maxConcurrent, clock, registry)
 
     @Test
     fun refreshesAtSixtySecondsBeforeExpiry() {
@@ -99,13 +106,108 @@ class SocialReviewRelationshipsTest {
             val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(500)
             assertTrue(client.lookup(viewer, authors, deadline).isEmpty())
             assertTrue(started.get(1, TimeUnit.SECONDS).isAlive)
-            assertTrue(client.lookup(viewer, authors).isEmpty())
+            assertEquals(0.0, timeouts)
+            repeat(3) {
+                val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(100)
+                assertTrue(client.lookup(viewer, authors, end).isEmpty())
+                assertEquals(it + 1.0, timeouts)
+            }
             assertTrue(forms.isEmpty())
         } finally {
             release.complete(Unit)
         }
         started.get(1, TimeUnit.SECONDS).join(2000)
         assertEquals(2, client.lookup(viewer, authors).size)
+    }
+
+    @Test
+    fun burstWaitsForPermitAndInterruptedWaiterFailsClosed() {
+        val entered = CompletableFuture<Unit>()
+        val release = CompletableFuture<Unit>()
+        val clock = TestClock { if (entered.complete(Unit)) release.join() }
+        val client = adapter(maxConcurrent = 1, clock = clock)
+        Executors.newVirtualThreadPerTaskExecutor().use { pool ->
+            val holder = pool.submit<Int> { client.lookup(viewer, authors).size }
+            val waiter = CompletableFuture<Thread>()
+            try {
+                entered.get(1, TimeUnit.SECONDS)
+                val interrupted =
+                    pool.submit<Boolean> {
+                        waiter.complete(Thread.currentThread())
+                        client.lookup(viewer, authors).isEmpty() && Thread.currentThread().isInterrupted
+                    }
+                waiter.get(1, TimeUnit.SECONDS).interrupt()
+                assertTrue(interrupted.get(1, TimeUnit.SECONDS))
+                val next = pool.submit<Int> { client.lookup(viewer, authors).size }
+                Thread.sleep(100)
+                assertTrue(!next.isDone)
+                release.complete(Unit)
+                assertEquals(2, holder.get(2, TimeUnit.SECONDS))
+                assertEquals(2, next.get(2, TimeUnit.SECONDS))
+                assertEquals(0.0, timeouts)
+                assertEquals(2, requests.size)
+            } finally {
+                release.complete(Unit)
+            }
+        }
+    }
+
+    @Test
+    fun interruptedCallerLeavesPermitWithRunningWorker() {
+        val worker = CompletableFuture<Thread>()
+        val release = CompletableFuture<Unit>()
+        val clock = TestClock { if (worker.complete(Thread.currentThread())) release.join() }
+        val client = adapter(maxConcurrent = 1, clock = clock)
+        val result = CompletableFuture<Boolean>()
+        val caller =
+            Thread.startVirtualThread {
+                result.complete(client.lookup(viewer, authors).isEmpty() && Thread.currentThread().isInterrupted)
+            }
+        try {
+            worker.get(1, TimeUnit.SECONDS)
+            caller.interrupt()
+            assertTrue(result.get(1, TimeUnit.SECONDS))
+            val end = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(100)
+            assertTrue(client.lookup(viewer, authors, end).isEmpty())
+            assertEquals(1.0, timeouts)
+        } finally {
+            release.complete(Unit)
+        }
+        worker.get(1, TimeUnit.SECONDS).join(2000)
+        assertEquals(2, client.lookup(viewer, authors).size)
+    }
+
+    @Test
+    fun expiredDeadlineSkipsAuthenticationAndDoesNotCountContention() {
+        val client = adapter(maxConcurrent = 1)
+        assertTrue(client.lookup(viewer, authors, System.nanoTime()).isEmpty())
+        assertTrue(forms.isEmpty())
+        assertEquals(0.0, timeouts)
+        assertEquals(2, client.lookup(viewer, authors).size)
+    }
+
+    @Test
+    fun failuresLogOnlyStageAndSafeReason() {
+        val logger = LoggerFactory.getLogger(SocialReviewRelationships::class.java) as Logger
+        val events = ListAppender<ILoggingEvent>().apply { start() }
+        logger.addAppender(events)
+        try {
+            val client = adapter()
+            val good = token
+            token = "sensitive-body"
+            assertTrue(client.lookup(viewer, authors).isEmpty())
+            token = good
+            status = 401
+            response = "sensitive-body"
+            assertTrue(client.lookup(viewer, authors).isEmpty())
+            assertEquals(2, events.list.size)
+            assertTrue(events.list.all { it.throwableProxy == null })
+            assertTrue(events.list.first().formattedMessage.matches(Regex("Social lookup failed stage=token with [A-Za-z]+Exception")))
+            assertTrue(events.list.last().formattedMessage == "Social lookup failed stage=lookup with HTTP 401")
+        } finally {
+            logger.detachAppender(events)
+            events.stop()
+        }
     }
 
     private class TestClock(
