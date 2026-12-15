@@ -48,13 +48,13 @@ class ReviewAccessTest {
 
     @Test
     fun missingAndOwnReviewsBothUseOnePlaceholderAndWaitForTheBudget() {
-        val access = ReviewAccess(store, relationships, 1, 50)
+        val access = ReviewAccess(store, relationships, 1, 5)
         val own = review(ReviewVisibility.PRIVATE, viewer)
         `when`(store.findReview(content, own.reviewId)).thenReturn(own)
         val start = System.nanoTime()
         assertThat(access.single(content, newId(), viewer) { _, visible -> visible }).isFalse()
         assertThat(access.single(content, own.reviewId, viewer) { _, visible -> visible }).isTrue()
-        assertThat(System.nanoTime() - start).isGreaterThanOrEqualTo(100_000_000L)
+        assertThat(System.nanoTime() - start).isGreaterThanOrEqualTo(10_000_000L)
         assertThat(calls).containsExactly(listOf(viewer), listOf(viewer))
     }
 

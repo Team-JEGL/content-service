@@ -11,6 +11,7 @@ import org.assertj.core.api.Assertions.assertThat
 import org.awaitility.Awaitility.await
 import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.BeforeEach
+import org.junit.jupiter.api.Nested
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.params.ParameterizedTest
 import org.junit.jupiter.params.provider.CsvSource
@@ -20,6 +21,7 @@ import org.springframework.boot.test.web.server.LocalServerPort
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
+import org.springframework.test.context.TestPropertySource
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -98,22 +100,30 @@ class PreferenceApiTest
             assertThat(likeEvents(content, aliceId)).isEmpty()
         }
 
-        @Test
-        fun `padded reviews leave the server and database available for unrelated requests`() {
-            val content = seed()
-            val path = review(content, createReview(content, alice))
-            // Warm token issuance and the unrelated endpoint before measuring completion order.
-            assertThat(call("GET", path, alice).statusCode()).isEqualTo(200)
-            assertThat(call("GET", like(content), bob).statusCode()).isEqualTo(200)
-            social.reset()
-            Executors.newVirtualThreadPerTaskExecutor().use { clients ->
-                val pending = List(4) { clients.submit<Int> { call("GET", path, alice).statusCode() } }
-                await().pollInterval(Duration.ofMillis(10)).atMost(Duration.ofSeconds(5)).until {
-                    social.requests().size == pending.size
+        @Nested
+        @TestPropertySource(properties = ["content.review.padding-ms=2000"])
+        inner class PaddingRegression {
+            @Test
+            fun `padded reviews leave the server and database available for unrelated requests`(
+                @LocalServerPort paddedPort: Int,
+            ) {
+                val content = seed()
+                val path = review(content, createReview(content, alice))
+
+                fun readReview() = call("GET", path, alice, targetPort = paddedPort).statusCode()
+                // Warm token issuance and the unrelated endpoint before measuring completion order.
+                assertThat(readReview()).isEqualTo(200)
+                assertThat(call("GET", like(content), bob, targetPort = paddedPort).statusCode()).isEqualTo(200)
+                social.reset()
+                Executors.newVirtualThreadPerTaskExecutor().use { clients ->
+                    val pending = List(4) { clients.submit<Int> { readReview() } }
+                    await().pollInterval(Duration.ofMillis(10)).atMost(Duration.ofSeconds(5)).until {
+                        social.requests().size == pending.size
+                    }
+                    assertThat(call("GET", like(content), bob, targetPort = paddedPort).statusCode()).isEqualTo(200)
+                    assertThat(pending.none { it.isDone }).isTrue()
+                    pending.forEach { assertThat(it.get(5, TimeUnit.SECONDS)).isEqualTo(200) }
                 }
-                assertThat(call("GET", like(content), bob).statusCode()).isEqualTo(200)
-                assertThat(pending.none { it.isDone }).isTrue()
-                pending.forEach { assertThat(it.get(5, TimeUnit.SECONDS)).isEqualTo(200) }
             }
         }
 
@@ -578,10 +588,11 @@ class PreferenceApiTest
             body: String? = null,
             contentType: String = "application/json",
             headers: Map<String, String> = emptyMap(),
+            targetPort: Int = port,
         ): HttpResponse<String> {
             val request =
                 HttpRequest
-                    .newBuilder(URI.create("http://127.0.0.1:$port$path"))
+                    .newBuilder(URI.create("http://127.0.0.1:$targetPort$path"))
                     .timeout(Duration.ofSeconds(20))
                     .method(method, body?.let(BodyPublishers::ofString) ?: BodyPublishers.noBody())
             if (body != null) request.header("Content-Type", contentType)
