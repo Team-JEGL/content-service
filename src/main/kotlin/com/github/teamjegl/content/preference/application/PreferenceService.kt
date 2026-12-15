@@ -57,7 +57,10 @@ interface PreferenceStore {
     fun updateReview(review: ContentReview)
 
     /** Live, unmoderated reviews, newest first with descending id as tie-breaker. */
-    fun reviews(contentId: UUID): List<ContentReview>
+    fun reviews(
+        contentId: UUID,
+        onlyAuthor: UUID?,
+    ): List<ContentReview>
 }
 
 /**
@@ -124,16 +127,29 @@ class PreferenceService(
         return store.likeState(contentId, userId, ownOnly)
     }
 
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    private val reviewSnapshot =
+        TransactionTemplate(checkNotNull(transactions.transactionManager)).apply {
+            isReadOnly = true
+            isolationLevel = Isolation.REPEATABLE_READ.value()
+        }
+
     fun reviews(
         contentId: UUID,
         page: PageRequest,
         viewer: Viewer,
     ): Page<ContentReview> {
-        val ownOnly = privateTarget(contentId, viewer)
-        val reviews = access.page(store.reviews(contentId), page, viewer.principal.id, ownOnly)
-        if (ownOnly && reviews.totalElements == 0L) throw contentNotFound()
-        return reviews
+        val viewerId = viewer.principal.id
+        // End the database snapshot before waiting for token issuance or relationship batches.
+        val candidates =
+            checkNotNull(
+                reviewSnapshot.execute {
+                    val ownOnly = privateTarget(contentId, viewer)
+                    val rows = store.reviews(contentId, viewerId.takeIf { ownOnly })
+                    if (ownOnly && rows.isEmpty()) throw contentNotFound()
+                    rows
+                },
+            )
+        return access.page(candidates, page, viewerId)
     }
 
     fun review(

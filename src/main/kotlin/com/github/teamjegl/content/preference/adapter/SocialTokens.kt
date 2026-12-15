@@ -33,6 +33,7 @@ internal class SocialTokens(
     }
 
     fun current(deadline: Long): Token {
+        cached.get()?.takeIf { Instant.now() < it.refreshAt }?.let { return it }
         check(lock.tryLock(deadline - System.nanoTime(), TimeUnit.NANOSECONDS))
         try {
             val now = Instant.now()

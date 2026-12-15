@@ -46,10 +46,10 @@ class SocialReviewRelationships(
         } catch (_: InterruptedException) {
             Thread.currentThread().interrupt()
         } catch (_: TimeoutException) {
-            logger.debug("Social lookup deadline exceeded")
+            logger.warn("Social lookup deadline exceeded")
         } catch (_: ExecutionException) {
             // Exceptions can include credentials or fragments of the response.
-            logger.debug("Social lookup failed")
+            logger.warn("Social lookup failed")
         } finally {
             task.cancel(true)
         }

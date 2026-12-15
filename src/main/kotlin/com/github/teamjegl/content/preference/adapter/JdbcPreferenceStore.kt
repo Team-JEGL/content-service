@@ -114,17 +114,23 @@ class JdbcPreferenceStore(
         check(updated == 1) { "Review ${review.reviewId} was not updated" }
     }
 
-    override fun reviews(contentId: UUID): List<ContentReview> =
-        db
+    override fun reviews(
+        contentId: UUID,
+        onlyAuthor: UUID?,
+    ): List<ContentReview> {
+        val scope = if (onlyAuthor == null) "" else " AND author_id = :author"
+        return db
             .sql(
                 """
                 SELECT $REVIEW_COLUMNS FROM content_user_review
-                WHERE content_id = ? AND deleted_at IS NULL AND hidden_at IS NULL
+                WHERE content_id = :content AND deleted_at IS NULL AND hidden_at IS NULL$scope
                 ORDER BY created_at DESC, id DESC
                 """.trimIndent(),
-            ).param(contentId)
+            ).param("content", contentId)
+            .apply { if (onlyAuthor != null) param("author", onlyAuthor) }
             .query { row, _ -> review(row) }
             .list()
+    }
 
     private fun JdbcClient.StatementSpec.bindLike(like: ContentLike) =
         param("likeId", like.likeId)

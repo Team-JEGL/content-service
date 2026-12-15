@@ -56,7 +56,7 @@ class ReviewAccessTest {
         results[follower.authorId] = ReviewRelationship(true, false)
         results[privateReview.authorId] = ReviewRelationship(true, false)
         val candidates = listOf(blocked, own, privateReview, follower)
-        val page = access.page(candidates, PageRequest(1, 1), viewer, false)
+        val page = access.page(candidates, PageRequest(1, 1), viewer)
         assertThat(page.items).containsExactly(follower)
         assertThat(page.totalElements).isEqualTo(2)
         assertThat(calls.single()).containsExactly(blocked.authorId, privateReview.authorId, follower.authorId)
@@ -68,7 +68,7 @@ class ReviewAccessTest {
         val last = review()
         results[last.authorId] = ReviewRelationship(false, false)
         val candidates = List(100) { review() } + own + last
-        val page = access.page(candidates, PageRequest(0, 1), viewer, false)
+        val page = access.page(candidates, PageRequest(0, 1), viewer)
         assertThat(page.items).containsExactly(own)
         assertThat(page.totalElements).isEqualTo(2)
         assertThat(calls.map { it.size }).containsExactly(100, 1)

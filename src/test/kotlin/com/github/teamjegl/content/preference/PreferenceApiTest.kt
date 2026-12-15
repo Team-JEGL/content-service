@@ -372,10 +372,12 @@ class PreferenceApiTest
 
             assertThat(likeState(call("GET", like(content), alice)).path("likeCount").asLong()).isEqualTo(1)
             assertThat(call("GET", review(content, id), alice).statusCode()).isEqualTo(200)
+            val beforeLists = social.requests().size
             val page = json.readTree(call("GET", reviews(content), alice).body())
             assertThat(page.at("/page/totalElements").asInt()).isEqualTo(1)
-            assertProblem(call("GET", review(content, id), bob), 404, "CONTENT_NOT_FOUND")
             assertProblem(call("GET", reviews(content), bob), 404, "CONTENT_NOT_FOUND")
+            assertThat(social.requests()).hasSize(beforeLists)
+            assertProblem(call("GET", review(content, id), bob), 404, "CONTENT_NOT_FOUND")
             assertProblem(call("DELETE", review(content, id), bob), 404, "CONTENT_NOT_FOUND")
             assertProblem(patch(content, id, alice, REVIEW), 404, "CONTENT_NOT_FOUND")
             assertThat(call("DELETE", review(content, id), alice).statusCode()).isEqualTo(204)

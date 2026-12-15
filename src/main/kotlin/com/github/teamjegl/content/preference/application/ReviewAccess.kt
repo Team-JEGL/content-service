@@ -22,14 +22,13 @@ class ReviewAccess(
         candidates: List<ContentReview>,
         request: PageRequest,
         viewer: UUID,
-        ownOnly: Boolean,
     ): Page<ContentReview> {
         val authors = candidates.map { it.authorId }.distinct().filterNot { it == viewer }
         val results = mutableMapOf<UUID, ReviewRelationship>()
         authors.chunked(100).forEach { results.putAll(relationships.lookup(viewer, it)) }
         val visible =
             candidates.filter {
-                it.authorId == viewer || (!ownOnly && it.visibleToOther(results[it.authorId]))
+                it.authorId == viewer || it.visibleToOther(results[it.authorId])
             }
         val start = minOf(request.offset, visible.size.toLong()).toInt()
         val end = start + minOf(request.size, visible.size - start)
