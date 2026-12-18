@@ -8,6 +8,7 @@ import com.github.teamjegl.content.catalog.domain.Content
 import com.github.teamjegl.content.catalog.domain.ExternalId
 import com.github.teamjegl.content.catalog.domain.Viewer
 import com.github.teamjegl.content.shared.domain.Page
+import com.github.teamjegl.content.shared.domain.PageRequest
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Repository
 import java.util.UUID
@@ -37,9 +38,24 @@ class JdbcContentSearchStore(
             .optional()
             .orElse(null)
 
+    override fun children(
+        parentId: UUID,
+        page: PageRequest,
+        viewer: Viewer,
+    ): Page<Content> {
+        val filter = ContentSearch(null, null, null, parentId, false, page, null)
+        return query(filter, viewer, includeAll = viewer.reviewer)
+    }
+
     override fun search(
         filter: ContentSearch,
         viewer: Viewer,
+    ): Page<Content> = query(filter, viewer, includeAll = false)
+
+    private fun query(
+        filter: ContentSearch,
+        viewer: Viewer,
+        includeAll: Boolean,
     ): Page<Content> {
         val params =
             mutableMapOf<String, Any>(
@@ -48,7 +64,11 @@ class JdbcContentSearchStore(
             )
         val owned = "(registered_by_type = :registrantType AND registered_by_id = :registrantId)"
         val visibility =
-            if (filter.mine) owned else "($owned OR (review_status = 'APPROVED' AND visibility = 'PUBLIC'))"
+            when {
+                includeAll -> "TRUE"
+                filter.mine -> owned
+                else -> "($owned OR (review_status = 'APPROVED' AND visibility = 'PUBLIC'))"
+            }
         val conditions = mutableListOf(visibility)
         filter.query?.let {
             params["query"] = it
