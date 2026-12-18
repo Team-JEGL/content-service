@@ -35,9 +35,13 @@ internal object ContentSearchRequests {
                 "true" -> true
                 else -> invalid("mine", "TYPE")
             }
+        return ContentSearch(query, category, tag, parent, mine, page(params), params["sort"]?.let(::sort))
+    }
+
+    fun page(params: Map<String, String>): PageRequest {
         val number = pageInteger(params["page"], "page", 0, 0..Int.MAX_VALUE)
         val size = pageInteger(params["size"], "size", PageRequest.DEFAULT_PAGE_SIZE, 1..PageRequest.MAX_PAGE_SIZE)
-        return ContentSearch(query, category, tag, parent, mine, PageRequest(number, size), params["sort"]?.let(::sort))
+        return PageRequest(number, size)
     }
 
     private fun sort(value: String): ContentSort {

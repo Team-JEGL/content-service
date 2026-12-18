@@ -65,6 +65,16 @@ class ContentController(
         return ok(content)
     }
 
+    @GetMapping("/contents/{contentId}/children")
+    fun children(
+        @PathVariable contentId: String,
+        @RequestParam parameters: Map<String, String>,
+        authentication: JwtAuthenticationToken,
+    ): ContentPage {
+        val id = ContentRequests.pathId(contentId)
+        return ContentPage.of(contents.children(id, ContentSearchRequests.page(parameters), viewer(authentication)))
+    }
+
     @GetMapping("/external-content-ids")
     fun getByExternalId(
         request: HttpServletRequest,

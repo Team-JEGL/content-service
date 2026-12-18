@@ -35,6 +35,85 @@ class ContentDiscoveryApiTest
         private val reviewer = MockIssuer.user("$RW content.review:manage", mfa = true)
 
         @Test
+        fun `children check parent access and validate paging`() {
+            val parent = created("""{"categoryKey":"movie","title":"hidden parent"}""")
+            val path = "/api/v1/contents/$parent/children"
+            assertThat(call("GET", path, null).statusCode()).isEqualTo(401)
+            assertThat(call("GET", path, MockIssuer.user("content.catalog:write")).statusCode()).isEqualTo(403)
+            for (id in listOf(parent, newId().toString())) {
+                val response = call("GET", "/api/v1/contents/$id/children", other)
+                assertThat(response.statusCode()).isEqualTo(404)
+                assertThat(json.readTree(response.body()).path("code").asText()).isEqualTo("CONTENT_NOT_FOUND")
+            }
+            val empty = json.readTree(call("GET", path, owner).body())
+            assertThat(empty.path("items").isArray).isTrue()
+            assertThat(empty.at("/page/totalElements").asLong(-1)).isZero()
+            for (query in listOf("page=-1", "size=0", "size=101", "page=x")) {
+                assertThat(call("GET", "$path?$query", owner).statusCode()).isEqualTo(400)
+            }
+            assertThat(call("GET", "/api/v1/contents/bad/children", owner).statusCode()).isEqualTo(404)
+        }
+
+        @Test
+        fun `children filter before paging and count only direct visible items`() {
+            val parent = created("""{"categoryKey":"movie","title":"parent"}""")
+
+            fun child(
+                title: String,
+                visibility: String = "PUBLIC",
+            ) = created("""{"categoryKey":"movie","title":"$title","parentId":"$parent","visibility":"$visibility"}""")
+            val first = child("first")
+            val hidden = child("secret", "PRIVATE")
+            val last = child("last")
+            val pending = child("pending")
+            val rejected = child("rejected")
+            val grandchild = created("""{"categoryKey":"movie","title":"grandchild","parentId":"$first"}""")
+            for (id in listOf(parent, first, hidden, last, grandchild)) {
+                assertThat(review(id, "APPROVE").statusCode()).isEqualTo(200)
+            }
+            assertThat(review(rejected, "REJECT").statusCode()).isEqualTo(200)
+            val path = "/api/v1/contents/$parent/children"
+            for ((page, expected) in listOf(listOf(last), listOf(first), emptyList()).withIndex()) {
+                val response = call("GET", "$path?size=1&page=$page", other)
+                assertThat(response.statusCode()).describedAs(response.body()).isEqualTo(200)
+                assertThat(OpenApiContract.violations("ContentPage", response.body())).isEmpty()
+                assertThat(response.body()).doesNotContain(hidden, pending, rejected, "secret")
+                val body = json.readTree(response.body())
+                assertThat(body.at("/page/totalElements").asLong()).isEqualTo(2)
+                assertThat(body.path("items").map { it.path("contentId").asText() }).isEqualTo(expected)
+            }
+            for (token in listOf(owner, reviewer)) {
+                val body = json.readTree(call("GET", path, token).body())
+                assertThat(body.at("/page/totalElements").asLong()).isEqualTo(5)
+                assertThat(body.path("items").map { it.path("contentId").asText() })
+                    .containsExactly(rejected, pending, last, hidden, first)
+            }
+        }
+
+        @Test
+        fun `parent ownership grants no extra child access and ties sort by id`() {
+            val parent = created("""{"categoryKey":"movie","title":"parent"}""")
+            assertThat(review(parent, "APPROVE").statusCode()).isEqualTo(200)
+            val draft = """{"categoryKey":"movie","title":"child","parentId":"$parent"}"""
+            val own = listOf(created(draft), created(draft)).sorted()
+            val foreign = register(draft, token = other)
+            assertThat(foreign.statusCode()).isEqualTo(201)
+            db
+                .sql("UPDATE content SET created_at = '2020-01-01' WHERE parent_id = CAST(? AS uuid)")
+                .param(parent)
+                .update()
+            val path = "/api/v1/contents/$parent/children"
+            for ((page, id) in own.withIndex()) {
+                val body = json.readTree(call("GET", "$path?size=1&page=$page", owner).body())
+                assertThat(body.at("/page/totalElements").asLong()).isEqualTo(2)
+                assertThat(body.at("/items/0/contentId").asText()).isEqualTo(id)
+            }
+            val body = json.readTree(call("GET", path, other).body())
+            assertThat(body.at("/page/totalElements").asLong()).isEqualTo(1)
+            assertThat(body.at("/items/0/contentId")).isEqualTo(json.readTree(foreign.body()).path("contentId"))
+        }
+
+        @Test
         fun `search counts only matching visible content and hides an invisible parent`() {
             val tag = "fixture-${newId()}"
             val subcategory = "sub-${newId()}"
