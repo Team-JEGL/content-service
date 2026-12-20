@@ -11,6 +11,7 @@ import com.github.teamjegl.content.shared.domain.ContentConflict
 import com.github.teamjegl.content.shared.domain.ContentForbidden
 import com.github.teamjegl.content.shared.domain.InvalidInput
 import com.github.teamjegl.content.shared.domain.Page
+import com.github.teamjegl.content.shared.domain.PageRequest
 import com.github.teamjegl.content.shared.domain.PreconditionFailed
 import com.github.teamjegl.content.shared.domain.ResourceNotFound
 import com.github.teamjegl.content.shared.domain.Unprocessable
@@ -144,6 +145,16 @@ class ContentService(
         return found.copy(items = maskParents(found.items, viewer))
     }
 
+    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
+    fun children(
+        parentId: UUID,
+        page: PageRequest,
+        viewer: Viewer,
+    ): Page<Content> {
+        if (store.find(parentId)?.visibleTo(viewer) != true) throw notFound()
+        return searchStore.children(parentId, page, viewer)
+    }
+
     private fun maskParents(
         contents: List<Content>,
         viewer: Viewer,
@@ -262,13 +273,6 @@ class ContentService(
         return current.also { requireMatch(ifMatch, it.version) }
     }
 
-    private fun requireMatch(
-        ifMatch: String?,
-        version: Int,
-    ) {
-        if (ifMatch != null && !ETags.matches(ifMatch, version)) throw PreconditionFailed()
-    }
-
     private fun requireAcyclicParent(
         id: UUID,
         parent: UUID,
@@ -297,6 +301,13 @@ class ContentService(
         const val NOT_FOUND = "CONTENT_NOT_FOUND"
         const val PARENT_CYCLE = "CONTENT_PARENT_CYCLE"
     }
+}
+
+private fun requireMatch(
+    ifMatch: String?,
+    version: Int,
+) {
+    if (ifMatch != null && !ETags.matches(ifMatch, version)) throw PreconditionFailed()
 }
 
 private fun Clock.writeTime() = instant().truncatedTo(ChronoUnit.MILLIS)

@@ -89,6 +89,7 @@ class ContentSecurity(
                         HttpMethod.GET,
                         "/api/v1/contents",
                         "/api/v1/contents/*",
+                        "/api/v1/contents/*/children",
                         "/api/v1/tags",
                         "/api/v1/external-content-ids",
                         "/api/v1/contents/*/like",

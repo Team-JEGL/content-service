@@ -36,6 +36,12 @@ interface ContentSearchStore {
 
     fun findAll(ids: Set<UUID>): List<Content>
 
+    fun children(
+        parentId: UUID,
+        page: PageRequest,
+        viewer: Viewer,
+    ): Page<Content>
+
     fun search(
         filter: ContentSearch,
         viewer: Viewer,
