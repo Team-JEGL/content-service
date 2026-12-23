@@ -198,10 +198,40 @@ class ContentDiscoveryApiTest
                 val patched = patch(id, """{"title":"$title"}""", token = other)
                 assertThat(patched.statusCode()).isEqualTo(200)
                 assertThat(json.readTree(patched.body()).path("parentId").isNull).isTrue()
+                val detail = call("GET", "/api/v1/contents/$id", other)
+                assertThat(json.readTree(patched.body())).isEqualTo(json.readTree(detail.body()))
             }
+            assertThat(storedParent(id)).isEqualTo(parent)
+            assertThat(events(id).last().at("/data/parentId").asText()).isEqualTo(parent)
             assertThat(patch(parent, """{"visibility":"PUBLIC"}""").statusCode()).isEqualTo(200)
             val visible = call("GET", "/api/v1/contents/$id", other)
             assertThat(json.readTree(visible.body()).path("parentId").asText()).isEqualTo(parent)
+        }
+
+        @Test
+        fun `registration replay masks a parent hidden after registration like detail does`() {
+            val parent = created("""{"categoryKey":"movie","title":"parent"}""")
+            assertThat(review(parent, "APPROVE").statusCode()).isEqualTo(200)
+            val request = """{"categoryKey":"movie","title":"child","parentId":"$parent"}"""
+            val key = newId().toString()
+            val first = register(request, token = other, key = key)
+            assertThat(first.statusCode()).isEqualTo(201)
+            val id = json.readTree(first.body()).path("contentId").asText()
+            assertThat(json.readTree(first.body()).path("parentId").asText()).isEqualTo(parent)
+
+            assertThat(patch(parent, """{"visibility":"PRIVATE"}""").statusCode()).isEqualTo(200)
+            val replayed = register(request, token = other, key = key)
+            assertThat(replayed.statusCode()).isEqualTo(201)
+            assertThat(OpenApiContract.violations("Content", replayed.body())).isEmpty()
+            val detail = call("GET", "/api/v1/contents/$id", other)
+            assertThat(json.readTree(replayed.body())).isEqualTo(json.readTree(detail.body()))
+            assertThat(json.readTree(replayed.body()).path("parentId").isNull).isTrue()
+            assertThat(storedParent(id)).isEqualTo(parent)
+            assertThat(events(id).single().at("/data/parentId").asText()).isEqualTo(parent)
+
+            assertThat(patch(parent, """{"visibility":"PUBLIC"}""").statusCode()).isEqualTo(200)
+            val visible = register(request, token = other, key = key)
+            assertThat(json.readTree(visible.body())).isEqualTo(json.readTree(first.body()))
         }
 
         @Test
@@ -359,6 +389,14 @@ class ContentDiscoveryApiTest
                 .query(String::class.java)
                 .list()
                 .map(json::readTree)
+
+        private fun storedParent(id: String): String? =
+            db
+                .sql("SELECT CAST(parent_id AS text) FROM content WHERE id = CAST(? AS uuid)")
+                .param(id)
+                .query(String::class.java)
+                .optional()
+                .orElse(null)
 
         @Suppress("LongParameterList")
         private fun call(

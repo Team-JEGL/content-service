@@ -1169,6 +1169,9 @@ components:
             - "null"
           maxLength: 5000
         parentId:
+          description: |
+            상위 콘텐츠 ID. 호출자가 볼 수 없는 상위 콘텐츠는 `null`로 가린다(저장값과 이벤트는 그대로).
+            조회·검색·외부 식별자 조회뿐 아니라 수정(PATCH)과 등록 멱등 재생 응답에도 같은 규칙을 적용한다.
           oneOf:
             - $ref: "#/components/schemas/Uuid7"
             - type: "null"
