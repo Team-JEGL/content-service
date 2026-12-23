@@ -181,7 +181,8 @@ class ContentService(
     ): Registration {
         val registrant = context.viewer.principal
         val claim = ContentWriteKey(ContentWriteOperation.REGISTER, registrant.id, idempotencyKey, requestHash, newId())
-        replay(claim)?.let { return Registration.Replayed(it) }
+        // A replay reproduces the stored snapshot, but a parent hidden since then must not be revealed by it.
+        replay(claim)?.let { return Registration.Replayed(maskParents(listOf(it), context.viewer).single()) }
         requireUsableCategory(draft.categoryKey)
         draft.parentId?.let { requireVisibleParent(it, context.viewer) }
         val content = Content.register(claim.contentId, draft, registrant, clock.writeTime())
