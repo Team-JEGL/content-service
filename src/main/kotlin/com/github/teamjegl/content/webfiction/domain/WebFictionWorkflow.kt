@@ -1,10 +1,12 @@
 package com.github.teamjegl.content.webfiction.domain
 
+import com.github.teamjegl.content.catalog.domain.Content
 import com.github.teamjegl.content.catalog.domain.ContentChange
 import com.github.teamjegl.content.catalog.domain.ContentDraft
 import com.github.teamjegl.content.catalog.domain.ExternalId
 import com.github.teamjegl.content.catalog.domain.PrincipalRef
 import com.github.teamjegl.content.catalog.domain.ReviewStatus
+import com.github.teamjegl.content.catalog.domain.or
 import com.github.teamjegl.content.shared.domain.FieldViolation
 import com.github.teamjegl.content.shared.domain.InvalidInput
 import com.github.teamjegl.content.shared.domain.Unprocessable
@@ -76,39 +78,18 @@ data class WebFictionVerificationWorkflow(
             updatedAt = now,
         )
 
-        fun afterAiPrecheck(
-            contentId: UUID,
-            status: AiPrecheckStatus,
-            summary: String?,
-            now: Instant,
-        ): WebFictionVerificationWorkflow {
-            require(status != AiPrecheckStatus.DISABLED) { "Pre-check status must reflect execution" }
-            return WebFictionVerificationWorkflow(
-                contentId = contentId,
-                workflowType = VerificationWorkflowType.WEB_FICTION_REQUEST,
-                verificationMode = VerificationMode.AI_PRIMARY_THEN_ADMIN,
-                stage = VerificationStage.AI_PRECHECK_COMPLETED,
-                aiPrecheckStatus = status,
-                aiPrecheckSummary = summary?.take(SUMMARY_MAX),
-                aiPrecheckedAt = now,
-                decidedBy = null,
-                decidedAt = null,
-                createdAt = now,
-                updatedAt = now,
-            )
-        }
-
-        private const val SUMMARY_MAX = 500
+        const val SUMMARY_MAX = 500
     }
 }
 
 /**
- * Duet-D17 anti-scraping guard: blocks scraping directives, scraped HTML payloads,
- * webtoon/webnovel platform scraping URLs, and outbound HTTP scraping targets.
+ * Duet-D17 anti-scraping guard:
+ * - Content payload validation applies ONLY to webtoon/webnovel categories (and their subcategories).
+ * - Outbound HTTP host blocking applies globally in ExternalHttpClient.
  */
 class ScrapingGuard(
-    private val blockedHosts: Set<String>,
-    private val blockedProviderTokens: Set<String>,
+    blockedHosts: Set<String>,
+    blockedProviderTokens: Set<String>,
 ) {
     private val normalizedHosts =
         blockedHosts.map { it.lowercase(Locale.ROOT).trim() }.filter { it.isNotEmpty() }.toSet()
@@ -119,21 +100,28 @@ class ScrapingGuard(
         draft: ContentDraft,
         webFictionCategory: Boolean,
     ) {
+        if (!webFictionCategory) return
         val violations = mutableListOf<FieldViolation>()
-        checkAttributes(draft.attributes.values, webFictionCategory, violations)
-        checkDescription(draft.description, webFictionCategory, violations)
-        checkExternalIds(draft.externalIds, webFictionCategory, violations)
+        checkAttributes(draft.attributes.values, violations)
+        checkDescription(draft.description, violations)
+        checkExternalIds(draft.externalIds, violations)
         if (violations.isNotEmpty()) throw InvalidInput(violations)
     }
 
     fun validateChange(
+        current: Content,
         change: ContentChange,
         webFictionCategory: Boolean,
     ) {
+        if (!webFictionCategory) return
+        val effectiveAttributes =
+            change.attributes?.let { current.attributes.values + it } ?: current.attributes.values
+        val effectiveDescription = change.description.or(current.description)
+        val effectiveExternalIds = change.externalIds ?: current.externalIds
         val violations = mutableListOf<FieldViolation>()
-        change.attributes?.let { checkAttributes(it, webFictionCategory, violations) }
-        change.description?.value?.let { checkDescription(it, webFictionCategory, violations) }
-        change.externalIds?.let { checkExternalIds(it, webFictionCategory, violations) }
+        checkAttributes(effectiveAttributes, violations)
+        checkDescription(effectiveDescription, violations)
+        checkExternalIds(effectiveExternalIds, violations)
         if (violations.isNotEmpty()) throw InvalidInput(violations)
     }
 
@@ -146,13 +134,12 @@ class ScrapingGuard(
 
     private fun checkAttributes(
         attributes: Map<String, Any>,
-        webFictionCategory: Boolean,
         violations: MutableList<FieldViolation>,
     ) {
         attributes.forEach { (key, value) ->
             val lowerKey = key.lowercase(Locale.ROOT)
             val forbiddenKey = FORBIDDEN_KEY_PATTERN.containsMatchIn(lowerKey)
-            val forbiddenValue = value is String && containsScrapingContent(value, webFictionCategory)
+            val forbiddenValue = value is String && containsScrapingContent(value)
             if (forbiddenKey || forbiddenValue) {
                 violations += FieldViolation("/attributes/$key", CODE)
             }
@@ -161,17 +148,15 @@ class ScrapingGuard(
 
     private fun checkDescription(
         description: String?,
-        webFictionCategory: Boolean,
         violations: MutableList<FieldViolation>,
     ) {
-        if (description != null && containsScrapingContent(description, webFictionCategory)) {
+        if (description != null && containsScrapingContent(description)) {
             violations += FieldViolation("/description", CODE)
         }
     }
 
     private fun checkExternalIds(
         externalIds: List<ExternalId>,
-        webFictionCategory: Boolean,
         violations: MutableList<FieldViolation>,
     ) {
         externalIds.forEachIndexed { index, externalId ->
@@ -180,22 +165,18 @@ class ScrapingGuard(
             val blockedProvider = normalizedTokens.any { token -> lowerProvider.contains(token) }
             val forbiddenTarget =
                 normalizedHosts.any { host -> lowerId.contains(host) } ||
-                    (webFictionCategory && URL_SCHEME_PATTERN.containsMatchIn(lowerId))
+                    URL_SCHEME_PATTERN.containsMatchIn(lowerId)
             if (blockedProvider || forbiddenTarget) {
                 violations += FieldViolation("/externalIds/$index", CODE)
             }
         }
     }
 
-    private fun containsScrapingContent(
-        text: String,
-        webFictionCategory: Boolean,
-    ): Boolean {
+    private fun containsScrapingContent(text: String): Boolean {
         val lower = text.lowercase(Locale.ROOT)
-        val hasHtml = HTML_PAYLOAD_PATTERN.containsMatchIn(lower)
-        val hasBlockedHost = normalizedHosts.any { host -> lower.contains(host) }
-        val hasDirectUrl = webFictionCategory && URL_SCHEME_PATTERN.containsMatchIn(lower)
-        return hasHtml || hasBlockedHost || hasDirectUrl
+        return HTML_PAYLOAD_PATTERN.containsMatchIn(lower) ||
+            normalizedHosts.any { host -> lower.contains(host) } ||
+            URL_SCHEME_PATTERN.containsMatchIn(lower)
     }
 
     private fun isBlockedHost(host: String): Boolean = normalizedHosts.any { host == it || host.endsWith(".$it") }

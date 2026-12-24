@@ -25,6 +25,9 @@ data class WebFictionProperties(
         require(scrapingGuard.enabled) {
             "Anti-scraping guard must stay enabled (Duet-D17)"
         }
+        require(scrapingGuard.blockedHosts.any { it.isNotBlank() }) {
+            "content.webfiction.scraping-guard.blocked-hosts must not be empty"
+        }
         require(aiPrecheck.timeoutMs > 0) {
             "content.webfiction.ai-precheck.timeout-ms must be positive"
         }
@@ -35,6 +38,9 @@ data class WebFictionProperties(
 
     override val aiPrecheckEnabled: Boolean
         get() = aiPrecheck.enabled
+
+    override val aiPrecheckTimeoutMs: Long
+        get() = aiPrecheck.timeoutMs
 
     data class ScrapingGuardProperties(
         val enabled: Boolean = true,
@@ -102,6 +108,8 @@ class WebFictionConfiguration {
 }
 
 class DisabledWebFictionAiPrecheckHook : WebFictionAiPrecheckHook {
+    override val active: Boolean = false
+
     override fun precheck(request: WebFictionPrecheckRequest): WebFictionPrecheckOutcome =
         WebFictionPrecheckOutcome(AiPrecheckStatus.DISABLED)
 }

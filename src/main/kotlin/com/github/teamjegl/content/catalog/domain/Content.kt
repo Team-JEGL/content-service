@@ -267,18 +267,14 @@ data class Content(
     }
 
     /**
-     * Applies [change]; returns null when no field actually changes, so no new version or event is produced.
+     * Applies [change]; returns null when no field actually changes and [resetToPending] is false.
      */
     fun update(
         change: ContentChange,
         now: Instant,
+        resetToPending: Boolean = false,
     ): ContentUpdate? {
-        if (externalImported && change.touchesProviderDerivedFields()) {
-            throw ContentConflict(IMPORTED_FIELDS_IMMUTABLE)
-        }
-        if (reviewStatus == ReviewStatus.REJECTED && !change.externalIds.isNullOrEmpty()) {
-            throw ContentConflict(REJECTED_EXTERNAL_ID_FORBIDDEN)
-        }
+        requireModifiable(change)
         change.attributes?.let(::requireMergeable)
         val next =
             copy(
@@ -292,10 +288,21 @@ data class Content(
                 visibility = change.visibility ?: visibility,
                 tags = change.tags ?: tags,
                 externalIds = change.externalIds ?: externalIds,
+                reviewStatus = if (resetToPending) ReviewStatus.PENDING else reviewStatus,
             )
         val changed = ContentField.entries.filter { field -> value(field) != next.value(field) }.toSet()
-        if (changed.isEmpty()) return null
+        val statusChanged = resetToPending && reviewStatus != ReviewStatus.PENDING
+        if (changed.isEmpty() && !statusChanged) return null
         return ContentUpdate(next.copy(version = version + 1, updatedAt = now), changed)
+    }
+
+    private fun requireModifiable(change: ContentChange) {
+        if (externalImported && change.touchesProviderDerivedFields()) {
+            throw ContentConflict(IMPORTED_FIELDS_IMMUTABLE)
+        }
+        if (reviewStatus == ReviewStatus.REJECTED && !change.externalIds.isNullOrEmpty()) {
+            throw ContentConflict(REJECTED_EXTERNAL_ID_FORBIDDEN)
+        }
     }
 
     /** Attribute changes are checked alone by the request reader; the merged result must fit the limit too. */

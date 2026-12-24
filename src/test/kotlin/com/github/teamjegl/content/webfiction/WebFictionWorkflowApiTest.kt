@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.ObjectMapper
 import com.github.teamjegl.content.MockIssuer
 import com.github.teamjegl.content.OpenApiContract
 import com.github.teamjegl.content.TestDatabase
+import com.github.teamjegl.content.event.ContentEventContract
 import com.github.teamjegl.content.shared.domain.newId
 import com.github.teamjegl.content.webfiction.application.WebFictionWorkflowStore
 import com.github.teamjegl.content.webfiction.domain.AiPrecheckStatus
@@ -15,6 +16,7 @@ import org.junit.jupiter.api.Test
 import org.springframework.beans.factory.annotation.Autowired
 import org.springframework.boot.test.context.SpringBootTest
 import org.springframework.boot.test.web.server.LocalServerPort
+import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
 import java.net.URI
@@ -30,6 +32,7 @@ class WebFictionWorkflowApiTest
     @Autowired
     constructor(
         private val workflowStore: WebFictionWorkflowStore,
+        private val db: JdbcClient,
         @LocalServerPort private val port: Int,
     ) {
         private val json = ObjectMapper()
@@ -158,6 +161,82 @@ class WebFictionWorkflowApiTest
             assertScrapingForbidden(patchedDesc, "/description")
         }
 
+        @Test
+        fun `moving approved content into webtoon or webnovel resets status to PENDING and aligns workflow`() {
+            val movie = register("""{"categoryKey":"movie","title":"일반 영화"}""")
+            assertThat(movie.statusCode()).isEqualTo(201)
+            val id = UUID.fromString(json.readTree(movie.body()).path("contentId").asText())
+
+            assertThat(review(id, "APPROVE").statusCode()).isEqualTo(200)
+            assertThat(call("GET", "/api/v1/contents/$id", other).statusCode()).isEqualTo(200)
+
+            // Moving an APPROVED non-web-fiction item to webtoon must revert it to PENDING.
+            val moved = patch(id.toString(), """{"categoryKey":"webtoon"}""")
+            assertThat(moved.statusCode()).describedAs(moved.body()).isEqualTo(200)
+            assertThat(OpenApiContract.violations("Content", moved.body())).isEmpty()
+            val movedBody = json.readTree(moved.body())
+            assertThat(movedBody.path("categoryKey").asText()).isEqualTo("webtoon")
+            assertThat(movedBody.path("reviewStatus").asText()).isEqualTo("PENDING")
+            assertThat(call("GET", "/api/v1/contents/$id", other).statusCode()).isEqualTo(404)
+
+            val workflow = checkNotNull(workflowStore.find(id))
+            assertThat(workflow.verificationMode).isEqualTo(VerificationMode.ADMIN_ONLY)
+            assertThat(workflow.stage).isEqualTo(VerificationStage.AWAITING_ADMIN_REVIEW)
+            assertThat(workflow.decidedBy).isNull()
+            assertThat(workflow.decidedAt).isNull()
+
+            val updatedEvent = events(id.toString()).last()
+            assertThat(ContentEventContract.violations(UPDATED, updatedEvent)).isEmpty()
+            assertThat(updatedEvent.at("/data/reviewStatus").asText()).isEqualTo("PENDING")
+            assertThat(updatedEvent.at("/data/changedFields").map { it.asText() }).containsExactly("categoryKey")
+
+            // Admin approves again, then moving webtoon -> webnovel also reverts to PENDING.
+            assertThat(review(id, "APPROVE").statusCode()).isEqualTo(200)
+            assertThat(checkNotNull(workflowStore.find(id)).stage).isEqualTo(VerificationStage.ADMIN_APPROVED)
+
+            val switched = patch(id.toString(), """{"categoryKey":"webnovel"}""")
+            assertThat(switched.statusCode()).describedAs(switched.body()).isEqualTo(200)
+            assertThat(json.readTree(switched.body()).path("reviewStatus").asText()).isEqualTo("PENDING")
+            val resetWorkflow = checkNotNull(workflowStore.find(id))
+            assertThat(resetWorkflow.stage).isEqualTo(VerificationStage.AWAITING_ADMIN_REVIEW)
+            assertThat(resetWorkflow.decidedBy).isNull()
+            assertThat(resetWorkflow.decidedAt).isNull()
+        }
+
+        @Test
+        fun `scraping guard applies only to webtoon and webnovel, allowing normal movie and book records`() {
+            // Reviewer reproduction (1): movie description mentioning kakaopage.com is allowed.
+            val movie =
+                register(
+                    """{"categoryKey":"movie","title":"원작 영화","description":"원작은 kakaopage.com 연재작"}""",
+                )
+            assertThat(movie.statusCode()).describedAs(movie.body()).isEqualTo(201)
+            val movieId = json.readTree(movie.body()).path("contentId").asText()
+            val moviePatched = patch(movieId, """{"description":"원작은 comic.naver.com 연재작"}""")
+            assertThat(moviePatched.statusCode()).describedAs(moviePatched.body()).isEqualTo(200)
+
+            // Reviewer reproduction (2): book with ridibooks external ID is allowed.
+            val bookKey = "ridi-${newId()}"
+            val bookBody =
+                """{"categoryKey":"book","title":"전자책",""" +
+                    """"externalIds":[{"provider":"ridibooks","id":"$bookKey"}]}"""
+            val book = register(bookBody)
+            assertThat(book.statusCode()).describedAs(book.body()).isEqualTo(201)
+            val bookId = json.readTree(book.body()).path("contentId").asText()
+
+            // Moving a book containing blocked web-fiction markers into webtoon is still caught.
+            val sneakingIntoWebtoon = patch(bookId, """{"categoryKey":"webtoon"}""")
+            assertScrapingForbidden(sneakingIntoWebtoon, "/externalIds/0")
+        }
+
+        private fun events(id: String) =
+            db
+                .sql("SELECT payload FROM outbox_event WHERE partition_key = ? ORDER BY sequence_number")
+                .param(id)
+                .query(String::class.java)
+                .list()
+                .map(json::readTree)
+
         private fun assertScrapingForbidden(
             response: HttpResponse<String>,
             expectedPointer: String,
@@ -218,6 +297,7 @@ class WebFictionWorkflowApiTest
 
         companion object {
             private const val RW = "content.catalog:read content.catalog:write"
+            private const val UPDATED = "content.catalog.item-updated.v1"
 
             @JvmStatic
             @DynamicPropertySource

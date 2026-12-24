@@ -25,6 +25,7 @@ import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Primary
 import org.springframework.test.context.DynamicPropertyRegistry
 import org.springframework.test.context.DynamicPropertySource
+import org.springframework.transaction.support.TransactionSynchronizationManager
 import java.net.URI
 import java.net.http.HttpClient
 import java.net.http.HttpRequest
@@ -73,6 +74,7 @@ class WebFictionAiPrecheckHookTest
             assertThat(workflow.aiPrecheckStatus).isEqualTo(AiPrecheckStatus.PASSED)
             assertThat(workflow.aiPrecheckSummary).isEqualTo("METADATA_CHECK_OK")
             assertThat(recorder.seen.map { it.contentId }).contains(contentId)
+            assertThat(recorder.txActiveAtInvocation).containsOnly(false)
         }
 
         @Test
@@ -89,12 +91,52 @@ class WebFictionAiPrecheckHookTest
         }
 
         @Test
+        fun `ai precheck enforces configured timeout-ms and degrades to FAILED without blocking`() {
+            val started = System.nanoTime()
+            val response = call("""{"categoryKey":"webtoon","title":"TRIGGER_TIMEOUT"}""")
+            val elapsedMs = Duration.ofNanos(System.nanoTime() - started).toMillis()
+
+            assertThat(response.statusCode()).describedAs(response.body()).isEqualTo(201)
+            assertThat(elapsedMs).isLessThan(1200L)
+            val body = json.readTree(response.body())
+            assertThat(body.path("reviewStatus").asText()).isEqualTo("PENDING")
+
+            val contentId = UUID.fromString(body.path("contentId").asText())
+            val workflow = checkNotNull(workflowStore.find(contentId))
+            assertThat(workflow.verificationMode).isEqualTo(VerificationMode.AI_PRIMARY_THEN_ADMIN)
+            assertThat(workflow.stage).isEqualTo(VerificationStage.AI_PRECHECK_COMPLETED)
+            assertThat(workflow.aiPrecheckStatus).isEqualTo(AiPrecheckStatus.FAILED)
+            assertThat(workflow.aiPrecheckSummary).isEqualTo("AI_PRECHECK_TIMEOUT")
+        }
+
+        @Test
+        fun `hook returning DISABLED falls back cleanly to ADMIN_ONLY without 500`() {
+            val response = call("""{"categoryKey":"webnovel","title":"TRIGGER_DISABLED"}""")
+            assertThat(response.statusCode()).describedAs(response.body()).isEqualTo(201)
+            val contentId = UUID.fromString(json.readTree(response.body()).path("contentId").asText())
+            val workflow = checkNotNull(workflowStore.find(contentId))
+            assertThat(workflow.verificationMode).isEqualTo(VerificationMode.ADMIN_ONLY)
+            assertThat(workflow.stage).isEqualTo(VerificationStage.AWAITING_ADMIN_REVIEW)
+            assertThat(workflow.aiPrecheckStatus).isEqualTo(AiPrecheckStatus.DISABLED)
+        }
+
+        @Test
         fun `default properties keep ai precheck off and scraping guard blocks outbound web-fiction hosts`() {
             val defaults = WebFictionProperties()
             assertThat(defaults.aiPrecheckEnabled).isFalse()
             assertThat(defaults.scrapingGuard.enabled).isTrue()
             assertThrows<IllegalArgumentException> {
                 WebFictionProperties(scrapingGuard = WebFictionProperties.ScrapingGuardProperties(enabled = false))
+            }
+            assertThrows<IllegalArgumentException> {
+                WebFictionProperties(
+                    scrapingGuard = WebFictionProperties.ScrapingGuardProperties(blockedHosts = emptyList()),
+                )
+            }
+            assertThrows<IllegalArgumentException> {
+                WebFictionProperties(
+                    scrapingGuard = WebFictionProperties.ScrapingGuardProperties(blockedHosts = listOf("  ")),
+                )
             }
 
             val guard =
@@ -129,11 +171,29 @@ class WebFictionAiPrecheckHookTest
 
         class RecordingAiPrecheckHook : WebFictionAiPrecheckHook {
             val seen = CopyOnWriteArrayList<WebFictionPrecheckRequest>()
+            val txActiveAtInvocation = CopyOnWriteArrayList<Boolean>()
 
             override fun precheck(request: WebFictionPrecheckRequest): WebFictionPrecheckOutcome {
                 seen += request
-                if (request.title == "TRIGGER_FAIL") error("simulated ai precheck failure")
-                return WebFictionPrecheckOutcome(AiPrecheckStatus.PASSED, "METADATA_CHECK_OK")
+                txActiveAtInvocation += TransactionSynchronizationManager.isActualTransactionActive()
+                return when (request.title) {
+                    "TRIGGER_FAIL" -> {
+                        error("simulated ai precheck failure")
+                    }
+
+                    "TRIGGER_DISABLED" -> {
+                        WebFictionPrecheckOutcome(AiPrecheckStatus.DISABLED)
+                    }
+
+                    "TRIGGER_TIMEOUT" -> {
+                        Thread.sleep(1500L)
+                        WebFictionPrecheckOutcome(AiPrecheckStatus.PASSED, "LATE")
+                    }
+
+                    else -> {
+                        WebFictionPrecheckOutcome(AiPrecheckStatus.PASSED, "METADATA_CHECK_OK")
+                    }
+                }
             }
         }
 
@@ -143,6 +203,7 @@ class WebFictionAiPrecheckHookTest
             fun properties(registry: DynamicPropertyRegistry) {
                 TestDatabase.register(registry)
                 registry.add("content.webfiction.ai-precheck.enabled") { true }
+                registry.add("content.webfiction.ai-precheck.timeout-ms") { 200 }
             }
         }
     }

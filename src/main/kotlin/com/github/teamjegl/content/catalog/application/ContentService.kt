@@ -21,6 +21,7 @@ import com.github.teamjegl.content.webfiction.application.WebFictionRequestCoord
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
+import org.springframework.transaction.support.TransactionTemplate
 import java.time.Clock
 import java.time.temporal.ChronoUnit
 import java.util.UUID
@@ -112,6 +113,7 @@ class ContentService(
     private val searchStore: ContentSearchStore,
     private val outbox: ContentOutbox,
     private val webFiction: WebFictionRequestCoordinator,
+    private val transactions: TransactionTemplate,
     private val clock: Clock,
 ) {
     @Transactional(readOnly = true)
@@ -174,26 +176,45 @@ class ContentService(
         }
     }
 
-    @Transactional
     fun register(
         draft: ContentDraft,
         idempotencyKey: UUID,
         requestHash: String,
         context: WriteContext,
     ): Registration {
-        val registrant = context.viewer.principal
-        val claim = ContentWriteKey(ContentWriteOperation.REGISTER, registrant.id, idempotencyKey, requestHash, newId())
-        // A replay reproduces the stored snapshot, but a parent hidden since then must not be revealed by it.
-        replay(claim)?.let { return Registration.Replayed(maskParents(listOf(it), context.viewer).single()) }
-        requireUsableCategory(draft.categoryKey)
-        webFiction.beforeRegister(draft)
-        draft.parentId?.let { requireVisibleParent(it, context.viewer) }
-        val content = Content.register(claim.contentId, draft, registrant, clock.writeTime())
-        store.insert(content)
-        store.recordResult(claim, content)
-        webFiction.afterRegister(content)
-        outbox.append(CatalogEvents.registered(content, traceparent = context.traceparent))
-        return Registration.Created(content)
+        val result =
+            checkNotNull(
+                transactions.execute {
+                    val registrant = context.viewer.principal
+                    val claim =
+                        ContentWriteKey(
+                            ContentWriteOperation.REGISTER,
+                            registrant.id,
+                            idempotencyKey,
+                            requestHash,
+                            newId(),
+                        )
+                    // A replay reproduces the stored snapshot, but a hidden parent must stay masked.
+                    val replayed = replay(claim)
+                    if (replayed != null) {
+                        Registration.Replayed(maskParents(listOf(replayed), context.viewer).single())
+                    } else {
+                        requireUsableCategory(draft.categoryKey)
+                        webFiction.beforeRegister(draft)
+                        draft.parentId?.let { requireVisibleParent(it, context.viewer) }
+                        val content = Content.register(claim.contentId, draft, registrant, clock.writeTime())
+                        store.insert(content)
+                        store.recordResult(claim, content)
+                        webFiction.recordPendingWorkflow(content, resetExisting = true)
+                        outbox.append(CatalogEvents.registered(content, traceparent = context.traceparent))
+                        Registration.Created(content)
+                    }
+                },
+            )
+        if (result is Registration.Created) {
+            webFiction.runAiPrecheckIfEnabled(result.content)
+        }
+        return result
     }
 
     @Transactional
@@ -235,31 +256,53 @@ class ContentService(
         return decided
     }
 
-    @Transactional
     fun update(
         id: UUID,
         change: ContentChange,
         ifMatch: String?,
         context: WriteContext,
     ): Content {
-        // Lock order: the hierarchy lock before any row lock. Taking it after the row lock deadlocked two opposite
-        // moves, because each move's foreign key check waits for the row the other one holds.
-        if (change.parentId != null) store.lockHierarchy()
-        val current = editable(id, ifMatch, context.viewer)
-        if (change.categoryKey != null && change.categoryKey != current.categoryKey) {
-            requireUsableCategory(change.categoryKey)
+        val outcome =
+            checkNotNull(
+                transactions.execute {
+                    // Lock order: the hierarchy lock before any row lock to avoid deadlocks on opposite moves.
+                    if (change.parentId != null) store.lockHierarchy()
+                    val current = editable(id, ifMatch, context.viewer)
+                    if (change.categoryKey != null && change.categoryKey != current.categoryKey) {
+                        requireUsableCategory(change.categoryKey)
+                    }
+                    val parent = change.parentId?.value
+                    if (parent != null && parent != current.parentId) requireAcyclicParent(id, parent, context.viewer)
+                    webFiction.beforeUpdate(current, change)
+                    val resetToPending = webFiction.requiresReverificationOnUpdate(current, change)
+                    val update = current.update(change, clock.writeTime(), resetToPending = resetToPending)
+                    var runAiPrecheck = false
+                    if (update != null) {
+                        store.update(update.content, current.externalIds)
+                        runAiPrecheck = webFiction.recordPendingWorkflow(update.content, resetExisting = resetToPending)
+                        outbox.append(
+                            CatalogEvents.updated(update.content, update.changed, traceparent = context.traceparent),
+                        )
+                    }
+                    val latest = update?.content ?: current
+                    UpdateOutcome(
+                        content = latest,
+                        masked = maskParents(listOf(latest), context.viewer).single(),
+                        runAiPrecheck = runAiPrecheck,
+                    )
+                },
+            )
+        if (outcome.runAiPrecheck) {
+            webFiction.runAiPrecheckIfEnabled(outcome.content)
         }
-        val parent = change.parentId?.value
-        if (parent != null && parent != current.parentId) requireAcyclicParent(id, parent, context.viewer)
-        webFiction.beforeUpdate(current, change)
-        val update = current.update(change, clock.writeTime())
-        if (update != null) {
-            store.update(update.content, current.externalIds)
-            webFiction.afterUpdate(update.content)
-            outbox.append(CatalogEvents.updated(update.content, update.changed, traceparent = context.traceparent))
-        }
-        return maskParents(listOf(update?.content ?: current), context.viewer).single()
+        return outcome.masked
     }
+
+    private data class UpdateOutcome(
+        val content: Content,
+        val masked: Content,
+        val runAiPrecheck: Boolean,
+    )
 
     private fun replay(claim: ContentWriteKey): Content? {
         val previous = store.claimKey(claim) ?: return null

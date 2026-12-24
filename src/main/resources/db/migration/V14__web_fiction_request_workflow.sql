@@ -1,3 +1,5 @@
+SET LOCAL lock_timeout = '5s';
+
 -- DL-CT02 (Duet-D17, D-V41-67): Webtoon and webnovel user request workflow.
 -- Seed webtoon and webnovel categories as data (idempotent).
 INSERT INTO category (id, category_key, parent_key, names, active, created_at, updated_at)

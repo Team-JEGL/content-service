@@ -10,7 +10,9 @@ import com.github.teamjegl.content.webfiction.domain.VerificationWorkflowType
 import com.github.teamjegl.content.webfiction.domain.WebFictionVerificationWorkflow
 import org.springframework.jdbc.core.simple.JdbcClient
 import org.springframework.stereotype.Repository
+import org.springframework.transaction.annotation.Transactional
 import java.sql.ResultSet
+import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneOffset
 import java.util.UUID
@@ -71,6 +73,36 @@ class JdbcWebFictionWorkflowStore(
             .param("decidedAt", workflow.decidedAt?.atOffset(ZoneOffset.UTC))
             .param("createdAt", workflow.createdAt.atOffset(ZoneOffset.UTC))
             .param("updatedAt", workflow.updatedAt.atOffset(ZoneOffset.UTC))
+            .update()
+    }
+
+    @Transactional
+    override fun recordAiPrecheckIfAwaitingAdmin(
+        contentId: UUID,
+        status: AiPrecheckStatus,
+        summary: String?,
+        precheckedAt: Instant,
+    ) {
+        require(status != AiPrecheckStatus.DISABLED) { "Pre-check status must reflect execution" }
+        db
+            .sql(
+                """
+                UPDATE content_verification_workflow
+                SET verification_mode = :mode,
+                    stage = :stage,
+                    ai_precheck_status = :status,
+                    ai_precheck_summary = :summary,
+                    ai_prechecked_at = :precheckedAt,
+                    updated_at = GREATEST(updated_at, :precheckedAt)
+                WHERE content_id = :contentId
+                  AND stage = 'AWAITING_ADMIN_REVIEW'
+                """.trimIndent(),
+            ).param("mode", VerificationMode.AI_PRIMARY_THEN_ADMIN.name)
+            .param("stage", VerificationStage.AI_PRECHECK_COMPLETED.name)
+            .param("status", status.name)
+            .param("summary", summary)
+            .param("precheckedAt", precheckedAt.atOffset(ZoneOffset.UTC))
+            .param("contentId", contentId)
             .update()
     }
 
