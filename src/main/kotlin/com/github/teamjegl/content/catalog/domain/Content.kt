@@ -269,11 +269,12 @@ data class Content(
     }
 
     /**
-     * Applies [change]; returns null when no field actually changes, so no new version or event is produced.
+     * Applies [change]; returns null when no field actually changes and [resetToPending] is false.
      */
     fun update(
         change: ContentChange,
         now: Instant,
+        resetToPending: Boolean = false,
     ): ContentUpdate? {
         requireModifiable(change)
         change.attributes?.let(::requireMergeable)
@@ -289,9 +290,11 @@ data class Content(
                 visibility = change.visibility ?: visibility,
                 tags = change.tags ?: tags,
                 externalIds = change.externalIds ?: externalIds,
+                reviewStatus = if (resetToPending) ReviewStatus.PENDING else reviewStatus,
             )
         val changed = ContentField.entries.filter { field -> value(field) != next.value(field) }.toSet()
-        if (changed.isEmpty()) return null
+        val statusChanged = resetToPending && reviewStatus != ReviewStatus.PENDING
+        if (changed.isEmpty() && !statusChanged) return null
         return ContentUpdate(next.copy(version = version + 1, updatedAt = now), changed)
     }
 

@@ -61,3 +61,12 @@ content:
       enabled: ${CONTENT_EXTERNAL_ANILIST_ENABLED:false}
       base-url: ${CONTENT_EXTERNAL_ANILIST_BASE_URL:https://graphql.anilist.co}
       access-token: ${CONTENT_EXTERNAL_ANILIST_ACCESS_TOKEN:}
+  webfiction:
+    categories: ${CONTENT_WEBFICTION_CATEGORIES:webtoon,webnovel}
+    scraping-guard:
+      enabled: ${CONTENT_WEBFICTION_SCRAPING_GUARD_ENABLED:true}
+      blocked-hosts: ${CONTENT_WEBFICTION_BLOCKED_HOSTS:comic.naver.com,series.naver.com,novel.naver.com,webtoon.kakao.com,page.kakao.com,kakaopage.com,ridibooks.com,munpia.com,joara.com,novelpia.com,lezhin.com,bomtoon.com,toomics.com,mrblue.com,webtoons.com}
+      blocked-provider-tokens: ${CONTENT_WEBFICTION_BLOCKED_PROVIDER_TOKENS:scrape,scraper,crawl,crawler,naver-webtoon,kakao-webtoon,kakaopage,ridibooks,munpia,joara,novelpia,lezhin,bomtoon}
+    ai-precheck:
+      enabled: ${CONTENT_WEBFICTION_AI_PRECHECK_ENABLED:false}
+      timeout-ms: ${CONTENT_WEBFICTION_AI_PRECHECK_TIMEOUT_MS:2000}

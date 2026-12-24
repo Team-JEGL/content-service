@@ -3,6 +3,7 @@ package com.github.teamjegl.content.external.adapter
 import com.github.teamjegl.content.external.application.ExternalProviderService
 import com.github.teamjegl.content.shared.domain.DependencyUnavailable
 import com.github.teamjegl.content.shared.domain.ResourceNotFound
+import com.github.teamjegl.content.webfiction.domain.ScrapingGuard
 import org.slf4j.LoggerFactory
 import org.springframework.stereotype.Component
 import tools.jackson.core.JacksonException
@@ -24,6 +25,7 @@ import java.util.concurrent.TimeUnit
 class ExternalHttpClient(
     private val properties: ExternalProviderProperties,
     private val mapper: JsonMapper,
+    private val scrapingGuard: ScrapingGuard,
 ) {
     private val logger = LoggerFactory.getLogger(javaClass)
     private val permits = Semaphore(properties.maxConcurrent)
@@ -39,7 +41,9 @@ class ExternalHttpClient(
         uri: URI,
         headers: Map<String, String> = emptyMap(),
     ): JsonNode {
-        val builder = HttpRequest.newBuilder(validatedUri(uri)).GET()
+        val safeUri = validatedUri(uri)
+        scrapingGuard.assertOutboundAllowed(safeUri)
+        val builder = HttpRequest.newBuilder(safeUri).GET()
         headers.forEach(builder::header)
         return executeJson(provider, builder)
     }
@@ -50,10 +54,12 @@ class ExternalHttpClient(
         payload: Map<String, Any?>,
         headers: Map<String, String> = emptyMap(),
     ): JsonNode {
+        val safeUri = validatedUri(uri)
+        scrapingGuard.assertOutboundAllowed(safeUri)
         val body = mapper.writeValueAsBytes(payload)
         val builder =
             HttpRequest
-                .newBuilder(validatedUri(uri))
+                .newBuilder(safeUri)
                 .header("Content-Type", "application/json")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(body))
         headers.forEach(builder::header)
