@@ -204,6 +204,54 @@ class WebFictionWorkflowApiTest
         }
 
         @Test
+        fun `moving rejected content into webtoon or webnovel keeps REJECTED status without requeuing`() {
+            // Case 1: REJECTED non-web-fiction content moved into webtoon stays REJECTED without workflow creation.
+            val movie = register("""{"categoryKey":"movie","title":"반려된 일반 콘텐츠"}""")
+            assertThat(movie.statusCode()).isEqualTo(201)
+            val movieId = UUID.fromString(json.readTree(movie.body()).path("contentId").asText())
+            assertThat(review(movieId, "REJECT").statusCode()).isEqualTo(200)
+
+            val movedMovie = patch(movieId.toString(), """{"categoryKey":"webtoon"}""")
+            assertThat(movedMovie.statusCode()).describedAs(movedMovie.body()).isEqualTo(200)
+            assertThat(OpenApiContract.violations("Content", movedMovie.body())).isEmpty()
+            val movedMovieBody = json.readTree(movedMovie.body())
+            assertThat(movedMovieBody.path("categoryKey").asText()).isEqualTo("webtoon")
+            assertThat(movedMovieBody.path("reviewStatus").asText()).isEqualTo("REJECTED")
+            assertThat(call("GET", "/api/v1/contents/$movieId", other).statusCode()).isEqualTo(404)
+            assertThat(workflowStore.find(movieId)).isNull()
+
+            val movieEvent = events(movieId.toString()).last()
+            assertThat(ContentEventContract.violations(UPDATED, movieEvent)).isEmpty()
+            assertThat(movieEvent.at("/data/reviewStatus").asText()).isEqualTo("REJECTED")
+
+            // Case 2: REJECTED webtoon moved into webnovel stays REJECTED and preserves ADMIN_REJECTED workflow.
+            val webtoon = register("""{"categoryKey":"webtoon","title":"반려된 웹툰"}""")
+            assertThat(webtoon.statusCode()).isEqualTo(201)
+            val webtoonId = UUID.fromString(json.readTree(webtoon.body()).path("contentId").asText())
+            assertThat(review(webtoonId, "REJECT").statusCode()).isEqualTo(200)
+            val originalFlow = checkNotNull(workflowStore.find(webtoonId))
+            assertThat(originalFlow.stage).isEqualTo(VerificationStage.ADMIN_REJECTED)
+
+            val movedWebtoon = patch(webtoonId.toString(), """{"categoryKey":"webnovel"}""")
+            assertThat(movedWebtoon.statusCode()).describedAs(movedWebtoon.body()).isEqualTo(200)
+            val movedWebtoonBody = json.readTree(movedWebtoon.body())
+            assertThat(movedWebtoonBody.path("categoryKey").asText()).isEqualTo("webnovel")
+            assertThat(movedWebtoonBody.path("reviewStatus").asText()).isEqualTo("REJECTED")
+            assertThat(call("GET", "/api/v1/contents/$webtoonId", other).statusCode()).isEqualTo(404)
+
+            val preservedFlow = checkNotNull(workflowStore.find(webtoonId))
+            assertThat(preservedFlow.stage).isEqualTo(VerificationStage.ADMIN_REJECTED)
+            assertThat(preservedFlow.decidedBy).isEqualTo(originalFlow.decidedBy)
+            assertThat(preservedFlow.decidedAt).isEqualTo(originalFlow.decidedAt)
+
+            // Neither rejected item re-enters the PENDING admin review queue.
+            val pendingQueue = call("GET", "/api/v1/content-reviews?status=PENDING&size=100", reviewer)
+            assertThat(pendingQueue.statusCode()).describedAs(pendingQueue.body()).isEqualTo(200)
+            val queuedIds = json.readTree(pendingQueue.body()).path("items").map { it.path("contentId").asText() }
+            assertThat(queuedIds).doesNotContain(movieId.toString(), webtoonId.toString())
+        }
+
+        @Test
         fun `scraping guard applies only to webtoon and webnovel, allowing normal movie and book records`() {
             // Reviewer reproduction (1): movie description mentioning kakaopage.com is allowed.
             val movie =

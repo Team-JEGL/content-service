@@ -103,7 +103,7 @@ class WebFictionRequestCoordinator(
         val targetCategory = change.categoryKey
         return targetCategory != null &&
             targetCategory != current.categoryKey &&
-            current.reviewStatus != ReviewStatus.PENDING &&
+            current.reviewStatus == ReviewStatus.APPROVED &&
             isWebFictionCategory(targetCategory)
     }
 
@@ -116,7 +116,8 @@ class WebFictionRequestCoordinator(
         resetExisting: Boolean,
     ): Boolean {
         val shouldRecord =
-            isWebFictionCategory(content.categoryKey) &&
+            content.reviewStatus == ReviewStatus.PENDING &&
+                isWebFictionCategory(content.categoryKey) &&
                 (resetExisting || workflowStore.find(content.id) == null)
         if (shouldRecord) {
             val now = clock.instant().truncatedTo(ChronoUnit.MILLIS)
