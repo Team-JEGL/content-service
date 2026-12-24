@@ -17,6 +17,7 @@ import com.github.teamjegl.content.shared.domain.ResourceNotFound
 import com.github.teamjegl.content.shared.domain.Unprocessable
 import com.github.teamjegl.content.shared.domain.newId
 import com.github.teamjegl.content.shared.event.ContentOutbox
+import com.github.teamjegl.content.webfiction.application.WebFictionRequestCoordinator
 import org.springframework.stereotype.Service
 import org.springframework.transaction.annotation.Isolation
 import org.springframework.transaction.annotation.Transactional
@@ -110,6 +111,7 @@ class ContentService(
     private val store: ContentStore,
     private val searchStore: ContentSearchStore,
     private val outbox: ContentOutbox,
+    private val webFiction: WebFictionRequestCoordinator,
     private val clock: Clock,
 ) {
     @Transactional(readOnly = true)
@@ -184,10 +186,12 @@ class ContentService(
         // A replay reproduces the stored snapshot, but a parent hidden since then must not be revealed by it.
         replay(claim)?.let { return Registration.Replayed(maskParents(listOf(it), context.viewer).single()) }
         requireUsableCategory(draft.categoryKey)
+        webFiction.beforeRegister(draft)
         draft.parentId?.let { requireVisibleParent(it, context.viewer) }
         val content = Content.register(claim.contentId, draft, registrant, clock.writeTime())
         store.insert(content)
         store.recordResult(claim, content)
+        webFiction.afterRegister(content)
         outbox.append(CatalogEvents.registered(content, traceparent = context.traceparent))
         return Registration.Created(content)
     }
@@ -210,6 +214,7 @@ class ContentService(
         val decided = current.decideReview(decision, clock.writeTime())
         store.update(decided)
         store.recordResult(claim, decided)
+        webFiction.afterReviewDecision(decided, reviewer.principal)
         val traceparent = context.traceparent
         val decidedAt = decided.updatedAt
         val event =
@@ -246,9 +251,11 @@ class ContentService(
         }
         val parent = change.parentId?.value
         if (parent != null && parent != current.parentId) requireAcyclicParent(id, parent, context.viewer)
+        webFiction.beforeUpdate(current, change)
         val update = current.update(change, clock.writeTime())
         if (update != null) {
             store.update(update.content, current.externalIds)
+            webFiction.afterUpdate(update.content)
             outbox.append(CatalogEvents.updated(update.content, update.changed, traceparent = context.traceparent))
         }
         return maskParents(listOf(update?.content ?: current), context.viewer).single()
