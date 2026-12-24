@@ -92,12 +92,16 @@ class ContentSecurity(
                         "/api/v1/contents/*/children",
                         "/api/v1/tags",
                         "/api/v1/external-content-ids",
+                        "/api/v1/external-providers",
+                        "/api/v1/external-providers/*/search",
+                        "/api/v1/external-providers/*/items/*",
                         "/api/v1/contents/*/like",
                         "/api/v1/contents/*/reviews",
                         "/api/v1/contents/*/reviews/*",
                     ).access(read)
                 it.requestMatchers(HttpMethod.POST, "/api/v1/contents").access(write)
                 it.requestMatchers(HttpMethod.PATCH, "/api/v1/contents/*").access(write)
+                it.requestMatchers(HttpMethod.POST, "/api/v1/external-providers/*/imports").access(write)
                 // E4-01 likes and reviews reuse the catalog scopes until a preference scope is decided.
                 it.requestMatchers(HttpMethod.PUT, "/api/v1/contents/*/like").access(write)
                 it.requestMatchers(HttpMethod.DELETE, "/api/v1/contents/*/like").access(write)

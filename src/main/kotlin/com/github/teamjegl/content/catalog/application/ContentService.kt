@@ -75,7 +75,7 @@ interface ContentStore {
     fun result(key: ContentWriteKey): Content?
 }
 
-enum class ContentWriteOperation { REGISTER, REVIEW }
+enum class ContentWriteOperation { REGISTER, REVIEW, EXTERNAL_IMPORT }
 
 /** One Idempotency-Key of a caller and the request it was first used with. */
 data class ContentWriteKey(
@@ -208,7 +208,7 @@ class ContentService(
 
         val current = store.lock(id) ?: throw notFound()
         val decided = current.decideReview(decision, clock.writeTime())
-        store.update(decided)
+        store.update(decided, current.externalIds)
         store.recordResult(claim, decided)
         val traceparent = context.traceparent
         val decidedAt = decided.updatedAt
@@ -241,6 +241,7 @@ class ContentService(
         // moves, because each move's foreign key check waits for the row the other one holds.
         if (change.parentId != null) store.lockHierarchy()
         val current = editable(id, ifMatch, context.viewer)
+        current.requireModifiable(change)
         if (change.categoryKey != null && change.categoryKey != current.categoryKey) {
             requireUsableCategory(change.categoryKey)
         }

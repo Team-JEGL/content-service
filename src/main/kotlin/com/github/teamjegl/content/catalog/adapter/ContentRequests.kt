@@ -11,6 +11,7 @@ import com.github.teamjegl.content.catalog.domain.ExternalId
 import com.github.teamjegl.content.catalog.domain.ReviewStatus
 import com.github.teamjegl.content.catalog.domain.Visibility
 import com.github.teamjegl.content.category.domain.CategoryKey
+import com.github.teamjegl.content.external.domain.ExternalProviderKey
 import com.github.teamjegl.content.shared.domain.FieldViolation
 import com.github.teamjegl.content.shared.domain.InvalidInput
 import com.github.teamjegl.content.shared.domain.ResourceNotFound
@@ -361,7 +362,7 @@ internal object ContentRequests {
             }
             val provider = requiredString(node.get("provider"), "$pointer/provider", errors)
             val id = requiredString(node.get("id"), "$pointer/id", errors)
-            return externalId(provider, id, "$pointer/provider", "$pointer/id", errors)
+            return externalId(provider, id, "$pointer/provider", "$pointer/id", errors, enforceStorable = true)
         }
 
         private fun requiredString(
@@ -381,13 +382,22 @@ internal object ContentRequests {
             providerPointer: String,
             idPointer: String,
             errors: Errors,
+            enforceStorable: Boolean = false,
         ): ExternalId? {
             val checkedProvider = provider?.takeIf(ExternalId::validProvider)
             if (provider != null && checkedProvider == null) errors.fail(providerPointer, "PATTERN")
+            val storageViolation =
+                if (enforceStorable && checkedProvider != null) {
+                    ExternalProviderKey.manualWriteViolation(checkedProvider)
+                } else {
+                    null
+                }
+            if (storageViolation != null) errors.fail(providerPointer, storageViolation)
             val idViolation = id?.let(ExternalId::idViolation)
             if (idViolation != null) errors.fail(idPointer, idViolation)
-            if (checkedProvider == null || id == null || idViolation != null) return null
-            return ExternalId(checkedProvider, id)
+            val providerValid = checkedProvider != null && storageViolation == null
+            val idValid = id != null && idViolation == null
+            return if (providerValid && idValid) ExternalId(checkedProvider, id) else null
         }
     }
 

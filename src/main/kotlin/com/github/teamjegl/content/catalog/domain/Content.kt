@@ -200,6 +200,9 @@ data class ContentChange(
                 tags,
                 externalIds,
             ).all { it == null }
+
+    /** Every catalog field on an externally imported item is immutable after import. */
+    fun touchesImmutableImportedFields(): Boolean = !isEmpty
 }
 
 data class ContentUpdate(
@@ -224,6 +227,7 @@ data class Content(
     val updatedAt: Instant,
     val tags: List<String> = emptyList(),
     val externalIds: List<ExternalId> = emptyList(),
+    val externalImported: Boolean = false,
 ) {
     init {
         require(ContentText.violation(title, 1, ContentText.TITLE_MAX) == null) { "Invalid title" }
@@ -246,7 +250,22 @@ data class Content(
     ): Content {
         require(decision != ReviewStatus.PENDING)
         if (reviewStatus != ReviewStatus.PENDING) throw ContentConflict("CONTENT_REVIEW_NOT_PENDING")
-        return copy(reviewStatus = decision, version = version + 1, updatedAt = maxOf(updatedAt, now))
+        val nextExternalIds = if (decision == ReviewStatus.REJECTED) emptyList() else externalIds
+        return copy(
+            reviewStatus = decision,
+            externalIds = nextExternalIds,
+            version = version + 1,
+            updatedAt = maxOf(updatedAt, now),
+        )
+    }
+
+    fun requireModifiable(change: ContentChange) {
+        if (externalImported && change.touchesImmutableImportedFields()) {
+            throw ContentConflict(IMPORTED_FIELDS_IMMUTABLE)
+        }
+        if (reviewStatus == ReviewStatus.REJECTED && !change.externalIds.isNullOrEmpty()) {
+            throw ContentConflict(REJECTED_EXTERNAL_ID_FORBIDDEN)
+        }
     }
 
     /**
@@ -256,6 +275,7 @@ data class Content(
         change: ContentChange,
         now: Instant,
     ): ContentUpdate? {
+        requireModifiable(change)
         change.attributes?.let(::requireMergeable)
         val next =
             copy(
@@ -300,12 +320,36 @@ data class Content(
         }
 
     companion object {
+        const val IMPORTED_FIELDS_IMMUTABLE = "CONTENT_IMPORTED_FIELDS_IMMUTABLE"
+        const val REJECTED_EXTERNAL_ID_FORBIDDEN = "CONTENT_REJECTED_EXTERNAL_ID_FORBIDDEN"
+
         /** D-V41-18: users register content and an administrator reviews it before it becomes public. */
         fun register(
             id: UUID,
             draft: ContentDraft,
             registeredBy: PrincipalRef,
             now: Instant,
+        ) = create(id, draft, ReviewStatus.PENDING, registeredBy, now, externalImported = false)
+
+        /** D-V41-67·D-V41-112: provider-verified content is registered and approved immediately as PUBLIC. */
+        fun registerApproved(
+            id: UUID,
+            draft: ContentDraft,
+            registeredBy: PrincipalRef,
+            now: Instant,
+        ): Content {
+            require(draft.visibility == Visibility.PUBLIC) { "Imported content must be PUBLIC" }
+            return create(id, draft, ReviewStatus.APPROVED, registeredBy, now, externalImported = true)
+        }
+
+        @Suppress("LongParameterList")
+        private fun create(
+            id: UUID,
+            draft: ContentDraft,
+            reviewStatus: ReviewStatus,
+            registeredBy: PrincipalRef,
+            now: Instant,
+            externalImported: Boolean,
         ) = Content(
             id = id,
             categoryKey = draft.categoryKey,
@@ -318,7 +362,8 @@ data class Content(
             visibility = draft.visibility,
             tags = draft.tags,
             externalIds = draft.externalIds,
-            reviewStatus = ReviewStatus.PENDING,
+            externalImported = externalImported,
+            reviewStatus = reviewStatus,
             registeredBy = registeredBy,
             version = 1,
             createdAt = now,
