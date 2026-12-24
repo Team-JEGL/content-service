@@ -234,6 +234,7 @@ class JdbcContentStore(
             when (operation) {
                 ContentWriteOperation.REGISTER -> "content_registration_key"
                 ContentWriteOperation.REVIEW -> "content_review_key"
+                ContentWriteOperation.EXTERNAL_IMPORT -> "content_external_import_key"
             }
 
     private val ContentWriteKey.snapshot: String
@@ -241,6 +242,7 @@ class JdbcContentStore(
             when (operation) {
                 ContentWriteOperation.REGISTER -> "registered"
                 ContentWriteOperation.REVIEW -> "decided"
+                ContentWriteOperation.EXTERNAL_IMPORT -> "imported"
             }
 
     @Suppress("SpreadOperator")

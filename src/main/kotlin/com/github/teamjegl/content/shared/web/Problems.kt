@@ -3,6 +3,7 @@ package com.github.teamjegl.content.shared.web
 import com.github.teamjegl.content.shared.domain.ContentConflict
 import com.github.teamjegl.content.shared.domain.ContentFailure
 import com.github.teamjegl.content.shared.domain.ContentForbidden
+import com.github.teamjegl.content.shared.domain.DependencyUnavailable
 import com.github.teamjegl.content.shared.domain.FieldViolation
 import com.github.teamjegl.content.shared.domain.InvalidInput
 import com.github.teamjegl.content.shared.domain.PreconditionFailed
@@ -66,6 +67,7 @@ class Problems(
             is ContentConflict -> 409
             is PreconditionFailed -> 412
             is Unprocessable -> 422
+            is DependencyUnavailable -> HttpStatus.SERVICE_UNAVAILABLE.value()
         }
 
     fun write(

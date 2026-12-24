@@ -39,6 +39,10 @@ class ContentConflict(
     code: String,
 ) : ContentFailure(code)
 
+class DependencyUnavailable(
+    code: String = "DEPENDENCY_UNAVAILABLE",
+) : ContentFailure(code)
+
 data class PageRequest(
     val number: Int,
     val size: Int,

@@ -306,6 +306,22 @@ data class Content(
             draft: ContentDraft,
             registeredBy: PrincipalRef,
             now: Instant,
+        ) = create(id, draft, ReviewStatus.PENDING, registeredBy, now)
+
+        /** D-V41-67·D-V41-112: provider-verified content is registered and approved immediately. */
+        fun registerApproved(
+            id: UUID,
+            draft: ContentDraft,
+            registeredBy: PrincipalRef,
+            now: Instant,
+        ) = create(id, draft, ReviewStatus.APPROVED, registeredBy, now)
+
+        private fun create(
+            id: UUID,
+            draft: ContentDraft,
+            reviewStatus: ReviewStatus,
+            registeredBy: PrincipalRef,
+            now: Instant,
         ) = Content(
             id = id,
             categoryKey = draft.categoryKey,
@@ -318,7 +334,7 @@ data class Content(
             visibility = draft.visibility,
             tags = draft.tags,
             externalIds = draft.externalIds,
-            reviewStatus = ReviewStatus.PENDING,
+            reviewStatus = reviewStatus,
             registeredBy = registeredBy,
             version = 1,
             createdAt = now,

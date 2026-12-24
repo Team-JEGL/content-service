@@ -75,7 +75,7 @@ interface ContentStore {
     fun result(key: ContentWriteKey): Content?
 }
 
-enum class ContentWriteOperation { REGISTER, REVIEW }
+enum class ContentWriteOperation { REGISTER, REVIEW, EXTERNAL_IMPORT }
 
 /** One Idempotency-Key of a caller and the request it was first used with. */
 data class ContentWriteKey(

@@ -496,6 +496,277 @@ paths:
           $ref: "#/components/responses/Forbidden"
         "404":
           $ref: "#/components/responses/NotFound"
+  /api/v1/external-providers:
+    get:
+      operationId: listExternalProviders
+      summary: 외부 데이터 공급처 정책 목록 (D-V41-112)
+      description: |
+        비상업 조건으로 동시 개방하는 외부 데이터 공급처(`tmdb`, `musicbrainz`, `anilist`)의 정책과
+        현재 활성화 상태를 반환한다(`D-V41-112`, `Duet-D15`, `Duet-D16`, `Duet-D18`).
+        Spotify는 출시 제외(`Duet-D16`)이므로 포함하지 않는다.
+        `anilist`는 문의 회신 전까지 기본 `enabled=false`이며 상세 화면 조회 전용(비저장, `DETAIL_ONLY_NO_STORE`)이다.
+      security:
+        - platformOidc:
+            - content.catalog:read
+      responses:
+        "200":
+          description: 외부 데이터 공급처 정책 목록
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExternalProviderList"
+              examples:
+                defaultPolicies:
+                  value:
+                    items:
+                      - provider: tmdb
+                        enabled: true
+                        usageMode: CATALOG_PERSIST
+                        nonCommercialOnly: true
+                        supportedCategories:
+                          - movie
+                          - series
+                          - animation
+                      - provider: musicbrainz
+                        enabled: true
+                        usageMode: CATALOG_PERSIST
+                        nonCommercialOnly: true
+                        supportedCategories:
+                          - music
+                      - provider: anilist
+                        enabled: false
+                        usageMode: DETAIL_ONLY_NO_STORE
+                        nonCommercialOnly: true
+                        supportedCategories:
+                          - animation
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+  /api/v1/external-providers/{provider}/search:
+    parameters:
+      - name: provider
+        in: path
+        required: true
+        description: 외부 공급처 키(`tmdb`, `musicbrainz`). `spotify`는 422 `EXTERNAL_PROVIDER_EXCLUDED`, `anilist`는 422 `EXTERNAL_PROVIDER_DETAIL_ONLY`.
+        schema:
+          $ref: "#/components/schemas/ExternalProviderKey"
+    get:
+      operationId: searchExternalProviderContents
+      summary: 외부 공급처 카탈로그 검색 (TMDB·MusicBrainz)
+      description: |
+        비상업 조건으로 개방된 카탈로그 저장 공급처(`tmdb`, `musicbrainz`)에서 콘텐츠 후보를 검색한다(`D-V41-112`, `Duet-D16`, `Duet-D18`).
+        `anilist`는 상세 화면 조회 전용(비저장)이므로 검색을 거부한다(422 `EXTERNAL_PROVIDER_DETAIL_ONLY`).
+        `spotify`는 출시 제외 공급처이므로 거부한다(422 `EXTERNAL_PROVIDER_EXCLUDED`).
+        공급처 플래그가 OFF이면 503 `EXTERNAL_PROVIDER_DISABLED`, 외부 호출 장애 시 503 `DEPENDENCY_UNAVAILABLE`를 반환한다.
+      security:
+        - platformOidc:
+            - content.catalog:read
+      parameters:
+        - name: query
+          in: query
+          required: true
+          schema:
+            type: string
+            minLength: 1
+            maxLength: 100
+        - name: categoryKey
+          in: query
+          required: false
+          schema:
+            $ref: "#/components/schemas/CategoryKey"
+        - $ref: "#/components/parameters/PageNumber"
+        - $ref: "#/components/parameters/PageSize"
+      responses:
+        "200":
+          description: 외부 공급처 검색 결과 페이지
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExternalContentSearchPage"
+              examples:
+                tmdbMovie:
+                  value:
+                    items:
+                      - provider: tmdb
+                        externalId: movie:550
+                        categoryKey: movie
+                        title: 파이트 클럽
+                        originalTitle: Fight Club
+                        description: 예시 영화 줄거리
+                        releaseDate: "1999-10-15"
+                        attributes:
+                          mediaType: movie
+                    page:
+                      number: 0
+                      size: 20
+                      totalElements: 1
+                      totalPages: 1
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/UnprocessableContent"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/external-providers/{provider}/items/{externalId}:
+    parameters:
+      - name: provider
+        in: path
+        required: true
+        description: 외부 공급처 키(`tmdb`, `musicbrainz`, `anilist`). `spotify`는 422 `EXTERNAL_PROVIDER_EXCLUDED`.
+        schema:
+          $ref: "#/components/schemas/ExternalProviderKey"
+      - name: externalId
+        in: path
+        required: true
+        description: 공급처별 외부 식별자(`tmdb`는 `movie:<id>` 또는 `tv:<id>`, `musicbrainz`는 release-group UUID, `anilist`는 양의 정수 ID).
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
+    get:
+      operationId: getExternalProviderItem
+      summary: 외부 공급처 단건 상세 조회 (TMDB·MusicBrainz·AniList)
+      description: |
+        외부 공급처에서 단건 상세 메타데이터를 조회한다(`D-V41-112`, `Duet-D16`, `Duet-D18`).
+        `anilist`는 상세 화면 조회 전용이며 조회 결과를 저장하지 않는다(`persisted=false`, `Cache-Control: no-store`).
+        `anilist` 기능 플래그 기본값은 OFF이며, 비활성 시 외부 호출 없이 503 `EXTERNAL_PROVIDER_DISABLED`를 반환한다.
+        `spotify`는 출시 제외 공급처이므로 422 `EXTERNAL_PROVIDER_EXCLUDED`로 거부한다.
+      security:
+        - platformOidc:
+            - content.catalog:read
+      responses:
+        "200":
+          description: 외부 공급처 단건 상세 정보
+          headers:
+            Cache-Control:
+              description: AniList 상세 조회는 `no-store`를 반환한다.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ExternalContentDetail"
+              examples:
+                anilistDetail:
+                  value:
+                    provider: anilist
+                    externalId: "154587"
+                    categoryKey: animation
+                    title: 예시 애니메이션
+                    originalTitle: Example Anime
+                    description: 상세 화면 전용 비저장 조회 결과
+                    releaseDate: "2023-09-29"
+                    tags:
+                      - 판타지
+                    attributes:
+                      episodes: 28
+                    persisted: false
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "422":
+          $ref: "#/components/responses/UnprocessableContent"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
+  /api/v1/external-providers/{provider}/imports:
+    parameters:
+      - name: provider
+        in: path
+        required: true
+        description: 카탈로그 저장 허용 공급처(`tmdb`, `musicbrainz`). `anilist`는 422 `EXTERNAL_PROVIDER_NOT_STORABLE`, `spotify`는 422 `EXTERNAL_PROVIDER_EXCLUDED`.
+        schema:
+          $ref: "#/components/schemas/ExternalProviderKey"
+    post:
+      operationId: importExternalProviderContent
+      summary: 외부 공급처 확인 콘텐츠 자동 등록·자동 승인 (D-V41-67·D-V41-112)
+      description: |
+        `tmdb` 또는 `musicbrainz`에서 단건을 확인해 로컬 카탈로그에 등록하고 `reviewStatus=APPROVED`로 자동 승인한다(`D-V41-67`, `D-V41-112`).
+        등록 시 `content.catalog.item-registered.v2`(`reviewStatus=APPROVED`)를 발행한다.
+        `anilist`는 상세 화면 조회 전용(비저장)이므로 저장을 거부한다(422 `EXTERNAL_PROVIDER_NOT_STORABLE`).
+        `spotify`는 출시 제외 공급처이므로 거부한다(422 `EXTERNAL_PROVIDER_EXCLUDED`).
+        같은 `(provider, externalId)`가 이미 있으면 409 `CONTENT_EXTERNAL_ID_EXISTS`. 같은 `Idempotency-Key` 재요청은 최초 201 응답을 재현한다.
+      security:
+        - platformOidc:
+            - content.catalog:write
+      parameters:
+        - $ref: "#/components/parameters/IdempotencyKey"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ExternalContentImportRequest"
+            examples:
+              tmdbImport:
+                value:
+                  externalId: movie:550
+                  categoryKey: movie
+                  visibility: PUBLIC
+      responses:
+        "201":
+          description: 공급처 확인 후 자동 승인된 콘텐츠
+          headers:
+            Location:
+              schema:
+                type: string
+            ETag:
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/Content"
+              examples:
+                autoApproved:
+                  value:
+                    contentId: 01a22161-fe80-7000-8000-00000000d101
+                    categoryKey: movie
+                    title: 파이트 클럽
+                    originalTitle: Fight Club
+                    description: 예시 영화 줄거리
+                    parentId: null
+                    tags:
+                      - 드라마
+                    externalIds:
+                      - provider: tmdb
+                        id: movie:550
+                    releaseDate: "1999-10-15"
+                    attributes:
+                      mediaType: movie
+                    visibility: PUBLIC
+                    reviewStatus: APPROVED
+                    registeredBy:
+                      type: USER
+                      id: 01a22161-fe80-7000-8000-00000000a001
+                    version: 1
+                    createdAt: 2026-12-24T09:00:00Z
+                    updatedAt: 2026-12-24T09:00:00Z
+        "400":
+          $ref: "#/components/responses/BadRequest"
+        "401":
+          $ref: "#/components/responses/Unauthorized"
+        "403":
+          $ref: "#/components/responses/Forbidden"
+        "404":
+          $ref: "#/components/responses/NotFound"
+        "409":
+          $ref: "#/components/responses/Conflict"
+        "422":
+          $ref: "#/components/responses/UnprocessableContent"
+        "503":
+          $ref: "#/components/responses/ServiceUnavailable"
   /api/v1/content-reviews:
     get:
       operationId: listContentReviewQueue
@@ -1089,10 +1360,175 @@ components:
       additionalProperties: false
     ExternalProviderKey:
       type: string
-      description: 외부 제공자 키. 제공자 목록은 Q-09(미확정)
+      description: |
+        외부 제공자 키. D-V41-112(D-V41-68 개정)에 따라 비상업 조건으로 `tmdb`, `musicbrainz`, `anilist` 세 곳을 동시 개방한다.
+        카탈로그 저장은 `tmdb`, `musicbrainz`만 허용하며 `anilist`는 상세 화면 비저장 조회 전용(기본 flag OFF), `spotify`는 출시 제외다.
       pattern: ^[a-z][a-z0-9-]{1,39}$
       x-pending-decision:
         - Q-09
+    ExternalProviderUsageMode:
+      type: string
+      description: 외부 공급처 사용 방식. `CATALOG_PERSIST`는 목록·저장·자동 승인 허용, `DETAIL_ONLY_NO_STORE`는 상세 화면 조회 전용(비저장).
+      enum:
+        - CATALOG_PERSIST
+        - DETAIL_ONLY_NO_STORE
+    ExternalProviderPolicy:
+      type: object
+      required:
+        - provider
+        - enabled
+        - usageMode
+        - nonCommercialOnly
+        - supportedCategories
+      properties:
+        provider:
+          $ref: "#/components/schemas/ExternalProviderKey"
+        enabled:
+          type: boolean
+        usageMode:
+          $ref: "#/components/schemas/ExternalProviderUsageMode"
+        nonCommercialOnly:
+          type: boolean
+        supportedCategories:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/CategoryKey"
+      additionalProperties: false
+    ExternalProviderList:
+      type: object
+      required:
+        - items
+      properties:
+        items:
+          type: array
+          maxItems: 20
+          items:
+            $ref: "#/components/schemas/ExternalProviderPolicy"
+      additionalProperties: false
+    ExternalContentSummary:
+      type: object
+      required:
+        - provider
+        - externalId
+        - categoryKey
+        - title
+        - originalTitle
+        - description
+        - releaseDate
+        - attributes
+      properties:
+        provider:
+          $ref: "#/components/schemas/ExternalProviderKey"
+        externalId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        categoryKey:
+          $ref: "#/components/schemas/CategoryKey"
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        originalTitle:
+          type:
+            - string
+            - "null"
+          maxLength: 200
+        description:
+          type:
+            - string
+            - "null"
+          maxLength: 5000
+        releaseDate:
+          type:
+            - string
+            - "null"
+          format: date
+        attributes:
+          $ref: "#/components/schemas/ContentAttributes"
+      additionalProperties: false
+    ExternalContentSearchPage:
+      type: object
+      required:
+        - items
+        - page
+      properties:
+        items:
+          type: array
+          maxItems: 100
+          items:
+            $ref: "#/components/schemas/ExternalContentSummary"
+        page:
+          $ref: "#/components/schemas/OffsetPageMetadata"
+      additionalProperties: false
+    ExternalContentDetail:
+      type: object
+      required:
+        - provider
+        - externalId
+        - categoryKey
+        - title
+        - originalTitle
+        - description
+        - releaseDate
+        - tags
+        - attributes
+        - persisted
+      properties:
+        provider:
+          $ref: "#/components/schemas/ExternalProviderKey"
+        externalId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        categoryKey:
+          $ref: "#/components/schemas/CategoryKey"
+        title:
+          type: string
+          minLength: 1
+          maxLength: 200
+        originalTitle:
+          type:
+            - string
+            - "null"
+          maxLength: 200
+        description:
+          type:
+            - string
+            - "null"
+          maxLength: 5000
+        releaseDate:
+          type:
+            - string
+            - "null"
+          format: date
+        tags:
+          type: array
+          maxItems: 20
+          uniqueItems: true
+          items:
+            $ref: "#/components/schemas/Tag"
+        attributes:
+          $ref: "#/components/schemas/ContentAttributes"
+        persisted:
+          type: boolean
+          description: 외부 단건 조회 응답이 로컬 DB에 저장됐는지 여부. 상세 조회는 항상 false다(특히 anilist는 저장 금지).
+      additionalProperties: false
+    ExternalContentImportRequest:
+      type: object
+      required:
+        - externalId
+      properties:
+        externalId:
+          type: string
+          minLength: 1
+          maxLength: 128
+        categoryKey:
+          $ref: "#/components/schemas/CategoryKey"
+        visibility:
+          $ref: "#/components/schemas/ContentVisibility"
+      additionalProperties: false
     ExternalId:
       type: object
       required:

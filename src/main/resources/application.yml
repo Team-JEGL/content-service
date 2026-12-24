@@ -34,3 +34,22 @@ content:
     max-concurrent: ${CONTENT_SOCIAL_MAX_CONCURRENT:32}
   review:
     padding-ms: ${CONTENT_REVIEW_PADDING_MS:750}
+  external:
+    non-commercial-only: ${CONTENT_EXTERNAL_NON_COMMERCIAL_ONLY:true}
+    timeout-ms: ${CONTENT_EXTERNAL_TIMEOUT_MS:2000}
+    max-concurrent: ${CONTENT_EXTERNAL_MAX_CONCURRENT:16}
+    max-response-bytes: ${CONTENT_EXTERNAL_MAX_RESPONSE_BYTES:262144}
+    tmdb:
+      enabled: ${CONTENT_EXTERNAL_TMDB_ENABLED:true}
+      base-url: ${CONTENT_EXTERNAL_TMDB_BASE_URL:https://api.themoviedb.org/3}
+      api-key: ${CONTENT_EXTERNAL_TMDB_API_KEY:}
+      language: ${CONTENT_EXTERNAL_TMDB_LANGUAGE:ko-KR}
+    musicbrainz:
+      enabled: ${CONTENT_EXTERNAL_MUSICBRAINZ_ENABLED:true}
+      base-url: ${CONTENT_EXTERNAL_MUSICBRAINZ_BASE_URL:https://musicbrainz.org/ws/2}
+      user-agent: ${CONTENT_EXTERNAL_MUSICBRAINZ_USER_AGENT:kkyal-content-service/0.1.0 (non-commercial)}
+      min-interval-ms: ${CONTENT_EXTERNAL_MUSICBRAINZ_MIN_INTERVAL_MS:1000}
+    anilist:
+      enabled: ${CONTENT_EXTERNAL_ANILIST_ENABLED:false}
+      base-url: ${CONTENT_EXTERNAL_ANILIST_BASE_URL:https://graphql.anilist.co}
+      access-token: ${CONTENT_EXTERNAL_ANILIST_ACCESS_TOKEN:}
