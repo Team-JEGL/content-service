@@ -8,6 +8,8 @@ import com.github.teamjegl.content.catalog.application.Registration
 import com.github.teamjegl.content.catalog.application.WriteContext
 import com.github.teamjegl.content.catalog.domain.Content
 import com.github.teamjegl.content.catalog.domain.ContentDraft
+import com.github.teamjegl.content.category.application.CategoryStore
+import com.github.teamjegl.content.category.domain.CategoryKey
 import com.github.teamjegl.content.shared.domain.InvalidInput
 import com.github.teamjegl.content.shared.domain.Unprocessable
 import com.github.teamjegl.content.shared.domain.newId
@@ -22,6 +24,7 @@ import java.util.UUID
 @Service
 class ExternalImportPersistence(
     private val store: ContentStore,
+    private val categoryStore: CategoryStore,
     private val db: JdbcClient,
     private val outbox: ContentOutbox,
     private val clock: Clock,
@@ -42,6 +45,7 @@ class ExternalImportPersistence(
     @Transactional
     fun registerApproved(
         draft: ContentDraft,
+        providerCategoryKey: CategoryKey,
         idempotencyKey: UUID,
         requestHash: String,
         context: WriteContext,
@@ -54,7 +58,7 @@ class ExternalImportPersistence(
             if (previous.requestHash != claim.requestHash) throw Unprocessable("IDEMPOTENCY_KEY_MISMATCH")
             return Registration.Replayed(checkNotNull(store.result(previous)))
         }
-        requireUsableCategory(draft.categoryKey)
+        requireUsableCategory(draft.categoryKey, providerCategoryKey)
         val now = clock.instant().truncatedTo(ChronoUnit.MILLIS)
         val content = Content.registerApproved(claim.contentId, draft, registrant, now)
         store.insert(content)
@@ -63,12 +67,20 @@ class ExternalImportPersistence(
         return Registration.Created(content)
     }
 
-    private fun requireUsableCategory(key: com.github.teamjegl.content.category.domain.CategoryKey) {
-        when (store.categoryActive(key)) {
-            null -> throw InvalidInput("/categoryKey", "NOT_FOUND")
-            false -> throw InvalidInput("/categoryKey", "INACTIVE")
-            true -> Unit
-        }
+    private fun requireUsableCategory(
+        requested: CategoryKey,
+        providerCategory: CategoryKey,
+    ) {
+        val active = store.categoryActive(requested)
+        val mismatch = requested != providerCategory && providerCategory !in categoryStore.lineage(requested)
+        val errorCode =
+            when {
+                active == null -> "NOT_FOUND"
+                !active -> "INACTIVE"
+                mismatch -> "CATEGORY_MISMATCH"
+                else -> null
+            }
+        if (errorCode != null) throw InvalidInput("/categoryKey", errorCode)
     }
 
     private fun findKey(

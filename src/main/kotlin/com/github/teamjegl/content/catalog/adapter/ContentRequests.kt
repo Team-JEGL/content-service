@@ -388,7 +388,7 @@ internal object ContentRequests {
             if (provider != null && checkedProvider == null) errors.fail(providerPointer, "PATTERN")
             val storageViolation =
                 if (enforceStorable && checkedProvider != null) {
-                    ExternalProviderKey.storageViolation(checkedProvider)
+                    ExternalProviderKey.manualWriteViolation(checkedProvider)
                 } else {
                     null
                 }

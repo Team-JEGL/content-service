@@ -7,6 +7,7 @@ import com.github.teamjegl.content.external.domain.ExternalContentDetail
 import com.github.teamjegl.content.external.domain.ExternalContentSummary
 import com.github.teamjegl.content.external.domain.ExternalProviderKey
 import com.github.teamjegl.content.external.domain.ExternalTextNormalizer
+import com.github.teamjegl.content.shared.domain.DependencyUnavailable
 import com.github.teamjegl.content.shared.domain.Page
 import com.github.teamjegl.content.shared.domain.PageRequest
 import org.springframework.stereotype.Component
@@ -134,15 +135,26 @@ class MusicBrainzExternalClient(
         val intervalMs = properties.musicbrainz.minIntervalMs
         if (intervalMs <= 0L) return
         val intervalNanos = TimeUnit.MILLISECONDS.toNanos(intervalMs)
+        val maxWaitNanos = TimeUnit.MILLISECONDS.toNanos(minOf(properties.musicbrainz.maxWaitMs, properties.timeoutMs))
         val waitNanos =
             synchronized(rateLock) {
                 val now = System.nanoTime()
                 val scheduled = maxOf(now, nextAllowedNanos)
+                val needed = scheduled - now
+                if (needed > maxWaitNanos) {
+                    val retryAfterSeconds = TimeUnit.NANOSECONDS.toSeconds(needed).coerceAtLeast(1L)
+                    throw DependencyUnavailable(retryAfterSeconds = retryAfterSeconds)
+                }
                 nextAllowedNanos = scheduled + intervalNanos
-                scheduled - now
+                needed
             }
         if (waitNanos > 0L) {
-            TimeUnit.NANOSECONDS.sleep(waitNanos)
+            try {
+                TimeUnit.NANOSECONDS.sleep(waitNanos)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw DependencyUnavailable()
+            }
         }
     }
 

@@ -57,6 +57,16 @@ enum class ExternalProviderKey(
                 provider == ANILIST.key -> "NOT_STORABLE"
                 else -> null
             }
+
+        /**
+         * Manual POST/PATCH cannot claim CATALOG_PERSIST provider IDs (tmdb, musicbrainz);
+         * those must be created via POST /api/v1/external-providers/{provider}/imports.
+         */
+        fun manualWriteViolation(provider: String): String? =
+            storageViolation(provider)
+                ?: fromKey(provider)
+                    ?.takeIf { it.usageMode == ExternalProviderUsageMode.CATALOG_PERSIST }
+                    ?.let { "IMPORT_ONLY" }
     }
 }
 

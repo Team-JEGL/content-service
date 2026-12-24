@@ -15,7 +15,10 @@ import java.io.File
 
 /** One PostgreSQL container shared by every Spring test class (one test set per run). */
 object TestDatabase {
-    private val postgres = PostgreSQLContainer("postgres:17.7-alpine").apply { start() }
+    private val postgres =
+        PostgreSQLContainer("postgres:17.7-alpine")
+            .withCommand("postgres", "-c", "max_connections=300")
+            .apply { start() }
 
     fun register(
         registry: DynamicPropertyRegistry,

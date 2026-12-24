@@ -52,17 +52,21 @@ class ExternalProviderController(
     fun search(
         @PathVariable provider: String,
         @RequestParam parameters: Map<String, String>,
+        authentication: JwtAuthenticationToken,
     ): ExternalContentSearchPageResponse {
         val (query, categoryKey, page) = ExternalProviderRequests.parseSearch(parameters)
-        return ExternalContentSearchPageResponse.of(service.search(provider, query, categoryKey, page))
+        return ExternalContentSearchPageResponse.of(
+            service.search(provider, query, categoryKey, page, principalId(authentication)),
+        )
     }
 
     @GetMapping("/{provider}/items/{externalId}")
     fun getItem(
         @PathVariable provider: String,
         @PathVariable externalId: String,
+        authentication: JwtAuthenticationToken,
     ): ResponseEntity<ExternalContentDetailResponse> {
-        val detail = service.getDetail(provider, externalId)
+        val detail = service.getDetail(provider, externalId, principalId(authentication))
         return ResponseEntity
             .ok()
             .cacheControl(CacheControl.noStore())
@@ -93,10 +97,12 @@ class ExternalProviderController(
             .body(ContentResponse.of(content))
     }
 
+    private fun principalId(auth: JwtAuthenticationToken): UUID = UUID.fromString(auth.token.subject)
+
     private fun viewer(authentication: JwtAuthenticationToken): Viewer {
         val reviewer =
             authentication.authorities.any { it.authority == "SCOPE_$REVIEW_MANAGE" } && hasMfa(authentication.token)
-        return Viewer(PrincipalRef(PrincipalType.USER, UUID.fromString(authentication.token.subject)), reviewer)
+        return Viewer(PrincipalRef(PrincipalType.USER, principalId(authentication)), reviewer)
     }
 
     private companion object {

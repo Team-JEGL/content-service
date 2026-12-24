@@ -4,12 +4,20 @@ import com.github.teamjegl.content.catalog.domain.ContentAttributes
 import com.github.teamjegl.content.category.domain.CategoryKey
 import com.github.teamjegl.content.external.adapter.ExternalHttpClient
 import com.github.teamjegl.content.external.adapter.ExternalProviderProperties
+import com.github.teamjegl.content.external.application.ExternalOperation
+import com.github.teamjegl.content.external.application.InMemoryExternalRateLimiter
 import com.github.teamjegl.content.external.domain.ExternalContentDetail
 import com.github.teamjegl.content.external.domain.ExternalProviderKey
+import com.github.teamjegl.content.shared.domain.RateLimited
+import com.github.teamjegl.content.shared.domain.newId
 import org.assertj.core.api.Assertions.assertThat
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
 import java.net.URI
+import java.time.Clock
+import java.time.Instant
+import java.time.ZoneId
+import java.time.ZoneOffset
 
 class ExternalProviderPolicyTest {
     @Test
@@ -31,6 +39,41 @@ class ExternalProviderPolicyTest {
         assertThrows<IllegalArgumentException> {
             ExternalProviderProperties(
                 musicbrainz = ExternalProviderProperties.MusicBrainzProperties(userAgent = "  "),
+            )
+        }
+        assertThrows<IllegalArgumentException> {
+            ExternalProviderProperties(
+                musicbrainz = ExternalProviderProperties.MusicBrainzProperties(maxWaitMs = -1),
+            )
+        }
+        assertThrows<IllegalArgumentException> {
+            ExternalProviderProperties(
+                rateLimit = ExternalProviderProperties.RateLimitProperties(windowSeconds = 0),
+            )
+        }
+        assertThrows<IllegalArgumentException> {
+            ExternalProviderProperties(
+                rateLimit = ExternalProviderProperties.RateLimitProperties(searchMaxRequests = 0),
+            )
+        }
+        assertThrows<IllegalArgumentException> {
+            ExternalProviderProperties(
+                rateLimit = ExternalProviderProperties.RateLimitProperties(detailMaxRequests = 0),
+            )
+        }
+        assertThrows<IllegalArgumentException> {
+            ExternalProviderProperties(
+                rateLimit = ExternalProviderProperties.RateLimitProperties(importMaxRequests = 0),
+            )
+        }
+        assertThrows<IllegalArgumentException> {
+            ExternalProviderProperties(
+                rateLimit = ExternalProviderProperties.RateLimitProperties(maxTrackedBuckets = 0),
+            )
+        }
+        assertThrows<IllegalArgumentException> {
+            ExternalProviderProperties(
+                tmdb = ExternalProviderProperties.TmdbProperties(baseUrl = "ftp://invalid.example"),
             )
         }
     }
@@ -66,6 +109,11 @@ class ExternalProviderPolicyTest {
         assertThat(ExternalProviderKey.storageViolation("anilist")).isEqualTo("NOT_STORABLE")
         assertThat(ExternalProviderKey.storageViolation("tmdb")).isNull()
         assertThat(ExternalProviderKey.storageViolation("musicbrainz")).isNull()
+        assertThat(ExternalProviderKey.manualWriteViolation("spotify")).isEqualTo("EXCLUDED")
+        assertThat(ExternalProviderKey.manualWriteViolation("anilist")).isEqualTo("NOT_STORABLE")
+        assertThat(ExternalProviderKey.manualWriteViolation("tmdb")).isEqualTo("IMPORT_ONLY")
+        assertThat(ExternalProviderKey.manualWriteViolation("musicbrainz")).isEqualTo("IMPORT_ONLY")
+        assertThat(ExternalProviderKey.manualWriteViolation("sample")).isNull()
 
         assertThrows<IllegalArgumentException> { ExternalHttpClient.validatedUri(URI.create("ftp://example.com")) }
         assertThrows<IllegalArgumentException> {
@@ -74,5 +122,51 @@ class ExternalProviderPolicyTest {
         assertThrows<IllegalArgumentException> {
             ExternalHttpClient.validatedUri(URI.create("https://example.com/path#frag"))
         }
+    }
+
+    @Test
+    fun `in-memory rate limiter enforces per-principal limits, resets after window, and bounds buckets`() {
+        var now = Instant.parse("2026-12-24T12:00:00Z")
+        val clock =
+            object : Clock() {
+                override fun getZone(): ZoneId = ZoneOffset.UTC
+
+                override fun withZone(zone: ZoneId): Clock = this
+
+                override fun instant(): Instant = now
+            }
+        val settings =
+            ExternalProviderProperties(
+                rateLimit =
+                    ExternalProviderProperties.RateLimitProperties(
+                        windowSeconds = 10,
+                        searchMaxRequests = 2,
+                        detailMaxRequests = 1,
+                        importMaxRequests = 1,
+                        maxTrackedBuckets = 2,
+                    ),
+            )
+        val limiter = InMemoryExternalRateLimiter(settings, clock)
+        val userA = newId()
+        val userB = newId()
+        val userC = newId()
+
+        limiter.acquire(userA, ExternalProviderKey.TMDB, ExternalOperation.SEARCH)
+        now = now.plusSeconds(2)
+        limiter.acquire(userA, ExternalProviderKey.TMDB, ExternalOperation.SEARCH)
+        val limited =
+            assertThrows<RateLimited> {
+                limiter.acquire(userA, ExternalProviderKey.TMDB, ExternalOperation.SEARCH)
+            }
+        assertThat(limited.code).isEqualTo("RATE_LIMITED")
+        assertThat(limited.retryAfterSeconds).isEqualTo(8L)
+
+        // Separate user and separate provider remain unaffected.
+        limiter.acquire(userB, ExternalProviderKey.TMDB, ExternalOperation.SEARCH)
+        limiter.acquire(userC, ExternalProviderKey.MUSICBRAINZ, ExternalOperation.DETAIL)
+
+        // Window elapses for the oldest entry of userA.
+        now = now.plusSeconds(8)
+        limiter.acquire(userA, ExternalProviderKey.TMDB, ExternalOperation.SEARCH)
     }
 }

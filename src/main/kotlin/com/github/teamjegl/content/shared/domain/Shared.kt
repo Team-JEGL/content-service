@@ -39,9 +39,23 @@ class ContentConflict(
     code: String,
 ) : ContentFailure(code)
 
+class RateLimited(
+    val retryAfterSeconds: Long,
+    code: String = "RATE_LIMITED",
+) : ContentFailure(code) {
+    init {
+        require(retryAfterSeconds >= 0)
+    }
+}
+
 class DependencyUnavailable(
     code: String = "DEPENDENCY_UNAVAILABLE",
-) : ContentFailure(code)
+    val retryAfterSeconds: Long? = null,
+) : ContentFailure(code) {
+    init {
+        require(retryAfterSeconds == null || retryAfterSeconds >= 0)
+    }
+}
 
 data class PageRequest(
     val number: Int,

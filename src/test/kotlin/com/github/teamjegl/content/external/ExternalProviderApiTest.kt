@@ -49,6 +49,7 @@ class ExternalProviderApiTest
         private val reader = MockIssuer.user("content.catalog:read")
         private val user = MockIssuer.user(RW)
         private val other = MockIssuer.user(RW)
+        private val reviewer = MockIssuer.user("$RW content.review:manage", mfa = true)
 
         @BeforeEach
         fun resetMocks() {
@@ -131,6 +132,170 @@ class ExternalProviderApiTest
             val mismatch = importFrom("tmdb", """{"externalId":"movie:550","visibility":"PRIVATE"}""", user, key)
             assertProblem(mismatch, 422, "IDEMPOTENCY_KEY_MISMATCH")
             assertProblem(importFrom("tmdb", importBody, other, newId().toString()), 409, "CONTENT_EXTERNAL_ID_EXISTS")
+        }
+
+        @Test
+        fun `imported content blocks edits to provider-derived fields while allowing visibility and parentId`() {
+            val movieId = 551
+            tmdbServer.stubFor(
+                get(urlPathEqualTo("/movie/$movieId"))
+                    .withHeader("Authorization", equalTo("Bearer $TEST_TMDB_KEY"))
+                    .willReturn(okJson(TMDB_MOVIE_DETAIL_JSON.replace("550", "$movieId"))),
+            )
+            val imported = importFrom("tmdb", """{"externalId":"movie:$movieId"}""", user, newId().toString())
+            assertThat(imported.statusCode()).describedAs(imported.body()).isEqualTo(201)
+            val contentId = json.readTree(imported.body()).path("contentId").asText()
+
+            // Reviewer reproduction: mutating provider-derived fields fails with 409.
+            for (patchBody in listOf(
+                """{"title":"임의로 바꾼 제목","description":"조작 설명","categoryKey":"book"}""",
+                """{"title":"임의로 바꾼 제목"}""",
+                """{"originalTitle":"Tampered"}""",
+                """{"description":"조작 설명"}""",
+                """{"categoryKey":"series"}""",
+                """{"releaseDate":"2020-01-01"}""",
+                """{"tags":["조작태그"]}""",
+                """{"attributes":{"runtimeMinutes":999}}""",
+                """{"externalIds":[]}""",
+            )) {
+                val blocked = patch(contentId, patchBody, user)
+                assertProblem(blocked, 409, "CONTENT_IMPORTED_FIELDS_IMMUTABLE")
+            }
+
+            val stillOriginal = json.readTree(call("GET", "/api/v1/contents/$contentId", user).body())
+            assertThat(stillOriginal.path("version").asInt()).isEqualTo(1)
+            assertThat(stillOriginal.path("reviewStatus").asText()).isEqualTo("APPROVED")
+            assertThat(stillOriginal.path("title").asText()).isEqualTo("파이트 클럽")
+            assertThat(stillOriginal.path("categoryKey").asText()).isEqualTo("movie")
+
+            // Non-provider fields (visibility, parentId) remain editable by registrant.
+            val madePrivate = patch(contentId, """{"visibility":"PRIVATE"}""", user)
+            assertThat(madePrivate.statusCode()).describedAs(madePrivate.body()).isEqualTo(200)
+            val updated = json.readTree(madePrivate.body())
+            assertThat(updated.path("version").asInt()).isEqualTo(2)
+            assertThat(updated.path("visibility").asText()).isEqualTo("PRIVATE")
+            assertThat(updated.path("reviewStatus").asText()).isEqualTo("APPROVED")
+            assertProblem(call("GET", "/api/v1/contents/$contentId", other), 404, "CONTENT_NOT_FOUND")
+        }
+
+        @Test
+        fun `import rejects category override to another category but allows active subcategory`() {
+            val movieId = 552
+            tmdbServer.stubFor(
+                get(urlPathEqualTo("/movie/$movieId"))
+                    .withHeader("Authorization", equalTo("Bearer $TEST_TMDB_KEY"))
+                    .willReturn(okJson(TMDB_MOVIE_DETAIL_JSON.replace("550", "$movieId"))),
+            )
+            // Unsupported category fails fast without calling TMDB.
+            val unsupportedBody = """{"externalId":"movie:$movieId","categoryKey":"music"}"""
+            val unsupported = importFrom("tmdb", unsupportedBody, user, newId().toString())
+            assertProblem(unsupported, 400, "VALIDATION_FAILED")
+            assertThat(unsupported.body()).contains("\"/categoryKey\"", "\"UNSUPPORTED\"")
+            assertThat(tmdbServer.findAll(getRequestedFor(urlPathEqualTo("/movie/$movieId")))).isEmpty()
+
+            // Provider-supported but mismatched category (animation or series for a non-animation movie) is rejected.
+            for (wrongCategory in listOf("animation", "series")) {
+                val mismatch =
+                    importFrom(
+                        "tmdb",
+                        """{"externalId":"movie:$movieId","categoryKey":"$wrongCategory"}""",
+                        user,
+                        newId().toString(),
+                    )
+                assertProblem(mismatch, 400, "VALIDATION_FAILED")
+                assertThat(mismatch.body()).contains("\"/categoryKey\"", "\"CATEGORY_MISMATCH\"")
+            }
+
+            // An active subcategory of movie is allowed.
+            val subcategory = "indie-movie-${newId().toString().takeLast(8)}"
+            db
+                .sql(
+                    """
+                    INSERT INTO category (id, category_key, parent_key, names, active, created_at, updated_at)
+                    VALUES (:id, :key, 'movie', '{"ko-KR":"독립영화"}'::jsonb, TRUE, now(), now())
+                    """.trimIndent(),
+                ).param("id", newId())
+                .param("key", subcategory)
+                .update()
+            val allowed =
+                importFrom(
+                    "tmdb",
+                    """{"externalId":"movie:$movieId","categoryKey":"$subcategory"}""",
+                    user,
+                    newId().toString(),
+                )
+            assertThat(allowed.statusCode()).describedAs(allowed.body()).isEqualTo(201)
+            val body = json.readTree(allowed.body())
+            assertThat(body.path("categoryKey").asText()).isEqualTo(subcategory)
+            assertThat(body.path("reviewStatus").asText()).isEqualTo("APPROVED")
+        }
+
+        @Test
+        fun `manual writes cannot squat on catalog-persist provider ids and rejection releases external ids`() {
+            // Manual create/patch cannot claim tmdb or musicbrainz IDs.
+            val manualTmdb =
+                registerManual(
+                    """{"categoryKey":"movie","title":"squat","externalIds":[{"provider":"tmdb","id":"movie:9001"}]}""",
+                )
+            assertProblem(manualTmdb, 400, "VALIDATION_FAILED")
+            assertThat(manualTmdb.body()).contains("\"/externalIds/0/provider\"", "\"IMPORT_ONLY\"")
+
+            val mbid = "22222222-3333-4444-5555-666666666666"
+            val manualMbBody =
+                """{"categoryKey":"music","title":"squat",""" +
+                    """"externalIds":[{"provider":"musicbrainz","id":"$mbid"}]}"""
+            val manualMb = registerManual(manualMbBody)
+            assertProblem(manualMb, 400, "VALIDATION_FAILED")
+            assertThat(manualMb.body()).contains("\"/externalIds/0/provider\"", "\"IMPORT_ONLY\"")
+
+            val plain = registerManual("""{"categoryKey":"movie","title":"plain"}""")
+            val plainId = json.readTree(plain.body()).path("contentId").asText()
+            val patchTmdb = patch(plainId, """{"externalIds":[{"provider":"tmdb","id":"movie:9001"}]}""", user)
+            assertProblem(patchTmdb, 400, "VALIDATION_FAILED")
+            assertThat(patchTmdb.body()).contains("\"/externalIds/0/provider\"", "\"IMPORT_ONLY\"")
+
+            // Manual registration with non-managed external ID releases it upon REJECT.
+            val externalKey = "isbn-${newId()}"
+            val pendingBody =
+                """{"categoryKey":"book","title":"pending book",""" +
+                    """"externalIds":[{"provider":"sample","id":"$externalKey"}]}"""
+            val pending = registerManual(pendingBody)
+            assertThat(pending.statusCode()).isEqualTo(201)
+            val rejectedId = json.readTree(pending.body()).path("contentId").asText()
+
+            val rejected =
+                call(
+                    "POST",
+                    "/api/v1/contents/$rejectedId/review-decisions",
+                    reviewer,
+                    """{"decision":"REJECT","reasonCode":null}""",
+                    headers = mapOf("Idempotency-Key" to newId().toString()),
+                )
+            assertThat(rejected.statusCode()).describedAs(rejected.body()).isEqualTo(200)
+            assertThat(json.readTree(rejected.body()).path("reviewStatus").asText()).isEqualTo("REJECTED")
+            assertThat(json.readTree(rejected.body()).path("externalIds")).isEmpty()
+
+            assertProblem(
+                call("GET", "/api/v1/external-content-ids?provider=sample&externalId=$externalKey", user),
+                404,
+                "CONTENT_NOT_FOUND",
+            )
+            val reattach =
+                patch(rejectedId, """{"externalIds":[{"provider":"sample","id":"$externalKey"}]}""", user)
+            assertProblem(reattach, 409, "CONTENT_REJECTED_EXTERNAL_ID_FORBIDDEN")
+
+            val reclaimedBody =
+                """{"categoryKey":"book","title":"valid book",""" +
+                    """"externalIds":[{"provider":"sample","id":"$externalKey"}]}"""
+            val reclaimed =
+                call(
+                    "POST",
+                    "/api/v1/contents",
+                    other,
+                    reclaimedBody,
+                    headers = mapOf("Idempotency-Key" to newId().toString()),
+                )
+            assertThat(reclaimed.statusCode()).describedAs(reclaimed.body()).isEqualTo(201)
         }
 
         @Test
@@ -346,6 +511,18 @@ class ExternalProviderApiTest
                 headers = mapOf("Idempotency-Key" to newId().toString()),
             )
 
+        private fun patch(
+            id: String,
+            body: String,
+            token: String,
+        ) = call(
+            "PATCH",
+            "/api/v1/contents/$id",
+            token,
+            body,
+            contentType = "application/merge-patch+json",
+        )
+
         private fun events(id: String): List<JsonNode> =
             db
                 .sql("SELECT payload FROM outbox_event WHERE partition_key = ? ORDER BY sequence_number")
@@ -370,6 +547,7 @@ class ExternalProviderApiTest
             path: String,
             token: String?,
             body: String? = null,
+            contentType: String = "application/json",
             headers: Map<String, String> = emptyMap(),
         ): HttpResponse<String> {
             val request =
@@ -377,7 +555,7 @@ class ExternalProviderApiTest
                     .newBuilder(URI.create("http://127.0.0.1:$port$path"))
                     .timeout(Duration.ofSeconds(20))
                     .method(method, body?.let(BodyPublishers::ofString) ?: BodyPublishers.noBody())
-            if (body != null) request.header("Content-Type", "application/json")
+            if (body != null) request.header("Content-Type", contentType)
             if (token != null) request.header("Authorization", "Bearer $token")
             headers.forEach(request::header)
             return http.send(request.build(), HttpResponse.BodyHandlers.ofString())

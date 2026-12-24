@@ -219,12 +219,15 @@ class JdbcContentStore(
         db
             .sql(
                 """
-                SELECT r.*, k.${key.snapshot}->'external_ids' AS external_ids FROM ${key.table} k
+                SELECT r.*, k.${key.snapshot}->'external_ids' AS external_ids,
+                    :externalImported AS external_imported
+                FROM ${key.table} k
                 CROSS JOIN LATERAL jsonb_populate_record(NULL::content, k.${key.snapshot}) r
                 WHERE k.principal_id = :principal AND k.idempotency_key = :key AND k.${key.snapshot} IS NOT NULL
                 """.trimIndent(),
             ).param("principal", key.principal)
             .param("key", key.key)
+            .param("externalImported", key.operation == ContentWriteOperation.EXTERNAL_IMPORT)
             .query { row, _ -> map(row) }
             .optional()
             .orElse(null)
@@ -293,16 +296,19 @@ class JdbcContentStore(
                         ExternalId(it.get("provider").stringValue(), it.get("id").stringValue())
                     }?.toList()
                     .orEmpty(),
+            externalImported = row.getBoolean("external_imported"),
         )
 
     internal companion object {
         private const val EXTERNAL_IDS =
             "(SELECT coalesce(jsonb_agg(jsonb_build_object('provider', e.provider, 'id', e.external_id) " +
                 "ORDER BY e.position), '[]'::jsonb) FROM content_external_id e WHERE e.content_id = content.id)"
+        private const val EXTERNAL_IMPORTED =
+            "EXISTS (SELECT 1 FROM content_external_import_key k WHERE k.content_id = content.id)"
         const val COLUMNS =
             "id, category_key, title, original_title, description, parent_id, release_date, attributes, visibility, " +
                 "review_status, registered_by_type, registered_by_id, version, created_at, updated_at, tags, " +
-                "$EXTERNAL_IDS AS external_ids"
+                "$EXTERNAL_IDS AS external_ids, $EXTERNAL_IMPORTED AS external_imported"
 
         /** Advisory lock id for content parent changes ("contents" in ASCII). */
         private const val HIERARCHY_LOCK = 0x636f6e74656e7473L

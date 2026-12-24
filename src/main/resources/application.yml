@@ -39,9 +39,16 @@ content:
     timeout-ms: ${CONTENT_EXTERNAL_TIMEOUT_MS:2000}
     max-concurrent: ${CONTENT_EXTERNAL_MAX_CONCURRENT:16}
     max-response-bytes: ${CONTENT_EXTERNAL_MAX_RESPONSE_BYTES:262144}
+    rate-limit:
+      window-seconds: ${CONTENT_EXTERNAL_RATE_LIMIT_WINDOW_SECONDS:60}
+      search-max-requests: ${CONTENT_EXTERNAL_RATE_LIMIT_SEARCH_MAX:30}
+      detail-max-requests: ${CONTENT_EXTERNAL_RATE_LIMIT_DETAIL_MAX:60}
+      import-max-requests: ${CONTENT_EXTERNAL_RATE_LIMIT_IMPORT_MAX:10}
+      max-tracked-buckets: ${CONTENT_EXTERNAL_RATE_LIMIT_MAX_BUCKETS:10000}
     tmdb:
       enabled: ${CONTENT_EXTERNAL_TMDB_ENABLED:true}
       base-url: ${CONTENT_EXTERNAL_TMDB_BASE_URL:https://api.themoviedb.org/3}
+      # Sent as Bearer token (TMDB v4 Read Access Token).
       api-key: ${CONTENT_EXTERNAL_TMDB_API_KEY:}
       language: ${CONTENT_EXTERNAL_TMDB_LANGUAGE:ko-KR}
     musicbrainz:
@@ -49,6 +56,7 @@ content:
       base-url: ${CONTENT_EXTERNAL_MUSICBRAINZ_BASE_URL:https://musicbrainz.org/ws/2}
       user-agent: ${CONTENT_EXTERNAL_MUSICBRAINZ_USER_AGENT:kkyal-content-service/0.1.0 (non-commercial)}
       min-interval-ms: ${CONTENT_EXTERNAL_MUSICBRAINZ_MIN_INTERVAL_MS:1000}
+      max-wait-ms: ${CONTENT_EXTERNAL_MUSICBRAINZ_MAX_WAIT_MS:2000}
     anilist:
       enabled: ${CONTENT_EXTERNAL_ANILIST_ENABLED:false}
       base-url: ${CONTENT_EXTERNAL_ANILIST_BASE_URL:https://graphql.anilist.co}

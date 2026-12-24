@@ -4,6 +4,7 @@ import com.github.teamjegl.content.catalog.application.Registration
 import com.github.teamjegl.content.catalog.application.WriteContext
 import com.github.teamjegl.content.catalog.domain.ContentDraft
 import com.github.teamjegl.content.catalog.domain.ExternalId
+import com.github.teamjegl.content.category.application.CategoryStore
 import com.github.teamjegl.content.category.domain.CategoryKey
 import com.github.teamjegl.content.external.domain.ExternalContentDetail
 import com.github.teamjegl.content.external.domain.ExternalContentSummary
@@ -42,6 +43,8 @@ interface ExternalProviderSettings {
 class ExternalProviderService(
     private val settings: ExternalProviderSettings,
     clients: List<ExternalProviderClient>,
+    private val categoryStore: CategoryStore,
+    private val rateLimiter: ExternalRateLimiter,
     private val importPersistence: ExternalImportPersistence,
 ) {
     private val clientByProvider: Map<ExternalProviderKey, ExternalProviderClient> =
@@ -61,6 +64,7 @@ class ExternalProviderService(
         query: String,
         categoryKey: CategoryKey?,
         page: PageRequest,
+        principalId: UUID,
     ): Page<ExternalContentSummary> {
         val provider = resolveProvider(rawProvider)
         if (provider.usageMode == ExternalProviderUsageMode.DETAIL_ONLY_NO_STORE) {
@@ -70,18 +74,21 @@ class ExternalProviderService(
         if (categoryKey != null && !provider.supportsCategory(categoryKey)) {
             throw InvalidInput("#/query/categoryKey", "UNSUPPORTED")
         }
+        rateLimiter.acquire(principalId, provider, ExternalOperation.SEARCH)
         return clientFor(provider).search(query, categoryKey, page)
     }
 
     fun getDetail(
         rawProvider: String,
         externalId: String,
+        principalId: UUID,
     ): ExternalContentDetail {
         val provider = resolveProvider(rawProvider)
         requireEnabled(provider)
         if (!provider.validExternalId(externalId)) {
             throw InvalidInput("/externalId", "PATTERN")
         }
+        rateLimiter.acquire(principalId, provider, ExternalOperation.DETAIL)
         val detail = clientFor(provider).fetchDetail(externalId)
         return if (provider.usageMode == ExternalProviderUsageMode.DETAIL_ONLY_NO_STORE) {
             detail.copy(persisted = false)
@@ -101,8 +108,10 @@ class ExternalProviderService(
         val scopedHash = "${provider.key}:$requestHash"
         importPersistence.findReplay(idempotencyKey, scopedHash, context)?.let { return it }
 
+        val requestedLineage = command.categoryKey?.let { prevalidateImportCategory(provider, it) }
+        rateLimiter.acquire(context.viewer.principal.id, provider, ExternalOperation.IMPORT)
         val detail = clientFor(provider).fetchDetail(command.externalId)
-        val targetCategory = command.categoryKey ?: detail.categoryKey
+        val targetCategory = resolveImportCategory(command.categoryKey, requestedLineage, detail.categoryKey)
         val draft =
             ContentDraft(
                 categoryKey = targetCategory,
@@ -116,7 +125,7 @@ class ExternalProviderService(
                 tags = detail.tags,
                 externalIds = listOf(ExternalId(provider.key, detail.externalId)),
             )
-        return importPersistence.registerApproved(draft, idempotencyKey, scopedHash, context)
+        return importPersistence.registerApproved(draft, detail.categoryKey, idempotencyKey, scopedHash, context)
     }
 
     private fun resolveStorableProvider(
@@ -128,20 +137,40 @@ class ExternalProviderService(
             throw Unprocessable(PROVIDER_NOT_STORABLE)
         }
         requireEnabled(provider)
-        validateImportCommand(provider, command)
-        return provider
-    }
-
-    private fun validateImportCommand(
-        provider: ExternalProviderKey,
-        command: ExternalImportCommand,
-    ) {
         if (!provider.validExternalId(command.externalId)) {
             throw InvalidInput("/externalId", "PATTERN")
         }
-        if (command.categoryKey != null && !provider.supportsCategory(command.categoryKey)) {
-            throw InvalidInput("/categoryKey", "UNSUPPORTED")
+        return provider
+    }
+
+    private fun prevalidateImportCategory(
+        provider: ExternalProviderKey,
+        requested: CategoryKey,
+    ): List<CategoryKey> {
+        val category = categoryStore.find(requested)
+        val lineage = if (category != null && category.active) categoryStore.lineage(requested) else emptyList()
+        val errorCode =
+            when {
+                category == null -> "NOT_FOUND"
+                !category.active -> "INACTIVE"
+                lineage.none(provider::supportsCategory) -> "UNSUPPORTED"
+                else -> null
+            }
+        if (errorCode != null) throw InvalidInput("/categoryKey", errorCode)
+        return lineage
+    }
+
+    private fun resolveImportCategory(
+        requested: CategoryKey?,
+        requestedLineage: List<CategoryKey>?,
+        providerCategory: CategoryKey,
+    ): CategoryKey {
+        if (requested == null) return providerCategory
+        val lineage = requestedLineage.orEmpty()
+        if (providerCategory !in lineage) {
+            throw InvalidInput("/categoryKey", "CATEGORY_MISMATCH")
         }
+        return requested
     }
 
     private fun resolveProvider(raw: String): ExternalProviderKey {

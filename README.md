@@ -126,6 +126,13 @@ Java 25와 Docker가 있는 환경에서 `./gradlew build`를 실행합니다. `
 | `catalog` | 구현(등록·조회·수정·검색, 외부 식별자, 이벤트 생성 경계) |
 | `tag` | 구현(태그 자동완성) |
 | `preference` | E4-01 좋아요·후기 |
+| `external` | DL-CT01 외부 공급처(TMDB·MusicBrainz·AniList) 검색·상세·가져오기 |
 | `shared.domain` | 실패 유형, 페이지, UUID v7 |
 | `shared.event` | CloudEvent 생성, outbox, Kafka 릴레이 |
 | `shared.web` | JWT 검증·권한, RFC 9457 Problem 응답 |
+
+## 외부 공급처 호출 제한 한계 (`external`)
+
+- 외부 공급처 검색·상세·가져오기(`/api/v1/external-providers/*`)는 사용자·공급처·동작 단위로 호출 제한(`content.external.rate-limit.*`)을 적용하며, 초과 시 `429 RATE_LIMITED`(`Retry-After`)를 반환합니다.
+- MusicBrainz 직렬화 대기(`content.external.musicbrainz.min-interval-ms`)는 대기 상한(`min(max-wait-ms, timeout-ms)`)을 넘으면 즉시 `503 DEPENDENCY_UNAVAILABLE`(`Retry-After`)를 반환합니다.
+- 이 호출 제한과 MusicBrainz 대기는 **인스턴스 내부 메모리** 단위입니다. 다중 인스턴스(수평 확장) 환경에서는 인스턴스 수에 비례해 실질 호출량이 늘어나고 MusicBrainz 합산 호출률이 1 req/s를 넘을 수 있으므로, 다중 인스턴스 배포 시에는 MusicBrainz `min-interval-ms`를 인스턴스 수에 맞게 상향하거나 게이트웨이·공유 저장소(Redis 등) 기반 분산 제한으로 전환해야 합니다. 자세한 정책은 `src/main/kotlin/com/github/teamjegl/content/external/README.md`를 참고하세요.
