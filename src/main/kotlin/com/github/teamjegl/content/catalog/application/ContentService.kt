@@ -212,7 +212,7 @@ class ContentService(
 
         val current = store.lock(id) ?: throw notFound()
         val decided = current.decideReview(decision, clock.writeTime())
-        store.update(decided)
+        store.update(decided, current.externalIds)
         store.recordResult(claim, decided)
         webFiction.afterReviewDecision(decided, reviewer.principal)
         val traceparent = context.traceparent

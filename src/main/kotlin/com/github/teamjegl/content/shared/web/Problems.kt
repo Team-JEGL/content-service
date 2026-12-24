@@ -7,6 +7,7 @@ import com.github.teamjegl.content.shared.domain.DependencyUnavailable
 import com.github.teamjegl.content.shared.domain.FieldViolation
 import com.github.teamjegl.content.shared.domain.InvalidInput
 import com.github.teamjegl.content.shared.domain.PreconditionFailed
+import com.github.teamjegl.content.shared.domain.RateLimited
 import com.github.teamjegl.content.shared.domain.ResourceNotFound
 import com.github.teamjegl.content.shared.domain.Unprocessable
 import jakarta.servlet.http.HttpServletRequest
@@ -38,6 +39,7 @@ class Problems(
     ) {
         when (failure) {
             is ContentFailure -> {
+                retryAfter(failure)?.let { response.setHeader("Retry-After", it.toString()) }
                 val errors = (failure as? InvalidInput)?.violations.orEmpty()
                 write(request, response, status(failure), failure.code, errors)
             }
@@ -67,7 +69,15 @@ class Problems(
             is ContentConflict -> 409
             is PreconditionFailed -> 412
             is Unprocessable -> 422
+            is RateLimited -> HttpStatus.TOO_MANY_REQUESTS.value()
             is DependencyUnavailable -> HttpStatus.SERVICE_UNAVAILABLE.value()
+        }
+
+    private fun retryAfter(failure: ContentFailure): Long? =
+        when (failure) {
+            is RateLimited -> failure.retryAfterSeconds
+            is DependencyUnavailable -> failure.retryAfterSeconds
+            else -> null
         }
 
     fun write(
