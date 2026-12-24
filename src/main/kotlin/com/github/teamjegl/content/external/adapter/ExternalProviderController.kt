@@ -180,10 +180,34 @@ internal object ExternalProviderRequests {
                 }
             }
         val categoryKey = errors.categoryKey(body.get("categoryKey"), required = false)
-        val visibility = errors.visibility(body) ?: Visibility.PUBLIC
+        val visibility = parseImportVisibility(body.get("visibility"), errors)
         errors.throwIfAny()
         return ExternalImportCommand(checkNotNull(externalId), categoryKey, visibility) to checkNotNull(key)
     }
+
+    private fun parseImportVisibility(
+        node: JsonNode?,
+        errors: ContentRequests.Errors,
+    ): Visibility =
+        when {
+            node == null -> {
+                Visibility.PUBLIC
+            }
+
+            !node.isString -> {
+                errors.fail("/visibility", "TYPE")
+                Visibility.PUBLIC
+            }
+
+            node.stringValue() == Visibility.PUBLIC.name -> {
+                Visibility.PUBLIC
+            }
+
+            else -> {
+                errors.fail("/visibility", "ENUM")
+                Visibility.PUBLIC
+            }
+        }
 }
 
 data class ExternalProviderListResponse(

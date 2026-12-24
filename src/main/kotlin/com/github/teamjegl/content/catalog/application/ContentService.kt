@@ -268,6 +268,7 @@ class ContentService(
                     // Lock order: the hierarchy lock before any row lock to avoid deadlocks on opposite moves.
                     if (change.parentId != null) store.lockHierarchy()
                     val current = editable(id, ifMatch, context.viewer)
+                    current.requireModifiable(change)
                     if (change.categoryKey != null && change.categoryKey != current.categoryKey) {
                         requireUsableCategory(change.categoryKey)
                     }

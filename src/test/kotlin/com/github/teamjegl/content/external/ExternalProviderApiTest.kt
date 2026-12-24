@@ -129,24 +129,28 @@ class ExternalProviderApiTest
             assertThat(json.readTree(replayed.body())).isEqualTo(content)
             assertThat(tmdbServer.findAll(getRequestedFor(urlPathEqualTo("/movie/550")))).hasSize(beforeCalls)
 
-            val mismatch = importFrom("tmdb", """{"externalId":"movie:550","visibility":"PRIVATE"}""", user, key)
+            val mismatch = importFrom("tmdb", """{"externalId":"movie:550"}""", user, key)
             assertProblem(mismatch, 422, "IDEMPOTENCY_KEY_MISMATCH")
             assertProblem(importFrom("tmdb", importBody, other, newId().toString()), 409, "CONTENT_EXTERNAL_ID_EXISTS")
         }
 
         @Test
-        fun `imported content blocks edits to provider-derived fields while allowing visibility and parentId`() {
+        fun `imported content blocks edits to all fields including visibility and parentId`() {
             val movieId = 551
             tmdbServer.stubFor(
                 get(urlPathEqualTo("/movie/$movieId"))
                     .withHeader("Authorization", equalTo("Bearer $TEST_TMDB_KEY"))
                     .willReturn(okJson(TMDB_MOVIE_DETAIL_JSON.replace("550", "$movieId"))),
             )
+            val parentResponse = registerManual("""{"categoryKey":"series","title":"상위 시리즈"}""")
+            assertThat(parentResponse.statusCode()).describedAs(parentResponse.body()).isEqualTo(201)
+            val parentId = json.readTree(parentResponse.body()).path("contentId").asText()
+
             val imported = importFrom("tmdb", """{"externalId":"movie:$movieId"}""", user, newId().toString())
             assertThat(imported.statusCode()).describedAs(imported.body()).isEqualTo(201)
             val contentId = json.readTree(imported.body()).path("contentId").asText()
 
-            // Reviewer reproduction: mutating provider-derived fields fails with 409.
+            // Mutating any field (provider-derived fields, parentId, visibility) fails with 409.
             for (patchBody in listOf(
                 """{"title":"임의로 바꾼 제목","description":"조작 설명","categoryKey":"book"}""",
                 """{"title":"임의로 바꾼 제목"}""",
@@ -157,6 +161,11 @@ class ExternalProviderApiTest
                 """{"tags":["조작태그"]}""",
                 """{"attributes":{"runtimeMinutes":999}}""",
                 """{"externalIds":[]}""",
+                """{"visibility":"PRIVATE"}""",
+                """{"visibility":"PUBLIC"}""",
+                """{"parentId":"$parentId"}""",
+                """{"parentId":null}""",
+                """{"parentId":"${newId()}"}""",
             )) {
                 val blocked = patch(contentId, patchBody, user)
                 assertProblem(blocked, 409, "CONTENT_IMPORTED_FIELDS_IMMUTABLE")
@@ -165,17 +174,78 @@ class ExternalProviderApiTest
             val stillOriginal = json.readTree(call("GET", "/api/v1/contents/$contentId", user).body())
             assertThat(stillOriginal.path("version").asInt()).isEqualTo(1)
             assertThat(stillOriginal.path("reviewStatus").asText()).isEqualTo("APPROVED")
+            assertThat(stillOriginal.path("visibility").asText()).isEqualTo("PUBLIC")
+            assertThat(stillOriginal.path("parentId").isNull).isTrue()
             assertThat(stillOriginal.path("title").asText()).isEqualTo("파이트 클럽")
             assertThat(stillOriginal.path("categoryKey").asText()).isEqualTo("movie")
 
-            // Non-provider fields (visibility, parentId) remain editable by registrant.
-            val madePrivate = patch(contentId, """{"visibility":"PRIVATE"}""", user)
-            assertThat(madePrivate.statusCode()).describedAs(madePrivate.body()).isEqualTo(200)
-            val updated = json.readTree(madePrivate.body())
-            assertThat(updated.path("version").asInt()).isEqualTo(2)
-            assertThat(updated.path("visibility").asText()).isEqualTo("PRIVATE")
-            assertThat(updated.path("reviewStatus").asText()).isEqualTo("APPROVED")
-            assertProblem(call("GET", "/api/v1/contents/$contentId", other), 404, "CONTENT_NOT_FOUND")
+            // Other users can still access the public imported content and resolve it by external ID.
+            assertThat(call("GET", "/api/v1/contents/$contentId", other).statusCode()).isEqualTo(200)
+            val byExternal = call("GET", "/api/v1/external-content-ids?provider=tmdb&externalId=movie:$movieId", other)
+            assertThat(byExternal.statusCode()).describedAs(byExternal.body()).isEqualTo(200)
+            assertThat(json.readTree(byExternal.body()).path("contentId").asText()).isEqualTo(contentId)
+        }
+
+        @Test
+        fun `private import is rejected and provider id cannot be squatted as private`() {
+            val movieId = 555
+            tmdbServer.stubFor(
+                get(urlPathEqualTo("/movie/$movieId"))
+                    .withHeader("Authorization", equalTo("Bearer $TEST_TMDB_KEY"))
+                    .willReturn(okJson(TMDB_MOVIE_DETAIL_JSON.replace("550", "$movieId"))),
+            )
+
+            // OpenAPI contract and API both reject PRIVATE visibility on import without outbound calls.
+            val privateBody = """{"externalId":"movie:$movieId","visibility":"PRIVATE"}"""
+            assertThat(OpenApiContract.violations("ExternalContentImportRequest", privateBody)).isNotEmpty()
+            assertThat(
+                OpenApiContract.violations("ExternalContentImportRequest", """{"externalId":"movie:$movieId"}"""),
+            ).isEmpty()
+            assertThat(
+                OpenApiContract.violations(
+                    "ExternalContentImportRequest",
+                    """{"externalId":"movie:$movieId","visibility":"PUBLIC"}""",
+                ),
+            ).isEmpty()
+
+            val rejectedPrivate = importFrom("tmdb", privateBody, user, newId().toString())
+            assertProblem(rejectedPrivate, 400, "VALIDATION_FAILED")
+            assertThat(rejectedPrivate.body()).contains("\"/visibility\"", "\"ENUM\"")
+            assertThat(tmdbServer.findAll(getRequestedFor(urlPathEqualTo("/movie/$movieId")))).isEmpty()
+
+            val rejectedType =
+                importFrom("tmdb", """{"externalId":"movie:$movieId","visibility":null}""", user, newId().toString())
+            assertProblem(rejectedType, 400, "VALIDATION_FAILED")
+            assertThat(rejectedType.body()).contains("\"/visibility\"", "\"TYPE\"")
+            assertThat(tmdbServer.findAll(getRequestedFor(urlPathEqualTo("/movie/$movieId")))).isEmpty()
+
+            // Public import succeeds and remains permanently PUBLIC.
+            val imported = importFrom("tmdb", """{"externalId":"movie:$movieId"}""", user, newId().toString())
+            assertThat(imported.statusCode()).describedAs(imported.body()).isEqualTo(201)
+            val contentId = json.readTree(imported.body()).path("contentId").asText()
+            assertThat(json.readTree(imported.body()).path("visibility").asText()).isEqualTo("PUBLIC")
+            assertThat(json.readTree(imported.body()).path("reviewStatus").asText()).isEqualTo("APPROVED")
+
+            // Registrant cannot hide the imported item or attach it under a parent.
+            assertProblem(
+                patch(contentId, """{"visibility":"PRIVATE"}""", user),
+                409,
+                "CONTENT_IMPORTED_FIELDS_IMMUTABLE",
+            )
+            assertProblem(
+                patch(contentId, """{"parentId":"${newId()}"}""", user),
+                409,
+                "CONTENT_IMPORTED_FIELDS_IMMUTABLE",
+            )
+
+            // Another user sees the existing public item by external ID and receives 409 on duplicate import.
+            val resolved = call("GET", "/api/v1/external-content-ids?provider=tmdb&externalId=movie:$movieId", other)
+            assertThat(resolved.statusCode()).describedAs(resolved.body()).isEqualTo(200)
+            assertThat(json.readTree(resolved.body()).path("contentId").asText()).isEqualTo(contentId)
+            assertThat(json.readTree(resolved.body()).path("visibility").asText()).isEqualTo("PUBLIC")
+
+            val duplicateImport = importFrom("tmdb", """{"externalId":"movie:$movieId"}""", other, newId().toString())
+            assertProblem(duplicateImport, 409, "CONTENT_EXTERNAL_ID_EXISTS")
         }
 
         @Test
