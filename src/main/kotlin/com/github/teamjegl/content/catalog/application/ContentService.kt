@@ -241,6 +241,7 @@ class ContentService(
         // moves, because each move's foreign key check waits for the row the other one holds.
         if (change.parentId != null) store.lockHierarchy()
         val current = editable(id, ifMatch, context.viewer)
+        current.requireModifiable(change)
         if (change.categoryKey != null && change.categoryKey != current.categoryKey) {
             requireUsableCategory(change.categoryKey)
         }

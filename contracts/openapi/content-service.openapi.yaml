@@ -390,8 +390,8 @@ paths:
         수정 권한(등록자만인지, 승인 후에도 가능한지)과 수정 뒤 재검수 여부는 Q-09. `content.catalog.item-updated.v1`을 발행한다.
         `reviewStatus`는 이 API로 바꿀 수 없다(검수 결정 API 전용).
         외부 공급처 가져오기(`POST /api/v1/external-providers/{provider}/imports`)로 자동 승인된 콘텐츠는 등록자(`registeredBy`)가 호출 사용자로 유지되지만,
-        공급처 유래 필드(`categoryKey`, `title`, `originalTitle`, `description`, `releaseDate`, `tags`, `attributes`, `externalIds`)는 수정할 수 없다(409 `CONTENT_IMPORTED_FIELDS_IMMUTABLE`).
-        가져온 콘텐츠는 `visibility`와 `parentId`만 변경할 수 있다.
+        공급처 유래 필드(`categoryKey`, `title`, `originalTitle`, `description`, `parentId`, `releaseDate`, `tags`, `attributes`, `externalIds`)와 공개 범위(`visibility`)는 수정할 수 없다(409 `CONTENT_IMPORTED_FIELDS_IMMUTABLE`).
+        따라서 가져온 콘텐츠는 항상 `PUBLIC` 상태를 유지하며 `PATCH`로 어떤 필드도 변경할 수 없다.
         `REJECTED` 상태 콘텐츠에는 외부 식별자(`externalIds`)를 다시 붙일 수 없다(409 `CONTENT_REJECTED_EXTERNAL_ID_FORBIDDEN`).
         수동 수정에서도 `spotify`(`EXCLUDED`), `anilist`(`NOT_STORABLE`), `tmdb`·`musicbrainz`(`IMPORT_ONLY`) 외부 식별자는 400으로 거부한다.
       x-pending-decision:
@@ -706,16 +706,17 @@ paths:
       operationId: importExternalProviderContent
       summary: 외부 공급처 확인 콘텐츠 자동 등록·자동 승인 (D-V41-67·D-V41-112)
       description: |
-        `tmdb` 또는 `musicbrainz`에서 단건을 확인해 로컬 카탈로그에 등록하고 `reviewStatus=APPROVED`로 자동 승인한다(`D-V41-67`, `D-V41-112`).
+        `tmdb` 또는 `musicbrainz`에서 단건을 확인해 로컬 카탈로그에 등록하고 `reviewStatus=APPROVED`·`visibility=PUBLIC`으로 자동 승인한다(`D-V41-67`, `D-V41-112`).
+        가져온 콘텐츠는 공유 카탈로그 항목이므로 항상 `PUBLIC`이다. 요청의 `visibility`는 생략하거나 `PUBLIC`만 허용하며, `PRIVATE` 등 다른 값은 400 `VALIDATION_FAILED`(pointer `/visibility`, code `ENUM`)으로 거부한다.
         등록 시 `content.catalog.item-registered.v2`(`reviewStatus=APPROVED`)만 발행하며, 관리자 검수 전용인 `content.catalog.item-approved.v2`는 발행하지 않는다.
         `categoryKey`를 생략하면 공급처가 판정한 분류를 사용한다. 지정하는 경우 공급처가 판정한 분류 또는 그 활성 하위 분류만 허용하며,
         지원 범위 밖 분류는 400(`/categoryKey`, `UNSUPPORTED`), 공급처 판정과 다른 분류는 400(`/categoryKey`, `CATEGORY_MISMATCH`)으로 거부한다.
-        자동 승인된 콘텐츠의 공급처 유래 필드는 이후 `PATCH /api/v1/contents/{contentId}`로 수정할 수 없다(409 `CONTENT_IMPORTED_FIELDS_IMMUTABLE`).
+        자동 승인된 콘텐츠의 공급처 유래 필드(`parentId` 포함)와 공개 범위(`visibility`)는 이후 `PATCH /api/v1/contents/{contentId}`로 수정할 수 없다(409 `CONTENT_IMPORTED_FIELDS_IMMUTABLE`).
         `anilist`는 상세 화면 조회 전용(비저장)이므로 저장을 거부한다(422 `EXTERNAL_PROVIDER_NOT_STORABLE`).
         `spotify`는 출시 제외 공급처이므로 거부한다(422 `EXTERNAL_PROVIDER_EXCLUDED`).
         사용자·공급처별 호출 제한을 넘으면 외부 호출 없이 429 `RATE_LIMITED`(`Retry-After`)를 반환한다(기존 `Idempotency-Key` 멱등 재생은 제외).
         MusicBrainz 대기 상한 초과·외부 호출 장애 시 503 `DEPENDENCY_UNAVAILABLE`를 반환한다.
-        같은 `(provider, externalId)`가 이미 있으면 409 `CONTENT_EXTERNAL_ID_EXISTS`. 같은 `Idempotency-Key` 재요청은 최초 201 응답을 재현한다.
+        같은 `(provider, externalId)`가 이미 있으면 409 `CONTENT_EXTERNAL_ID_EXISTS`를 반환하며, 기존 공개 콘텐츠는 `GET /api/v1/external-content-ids`로 조회할 수 있다. 같은 `Idempotency-Key` 재요청은 최초 201 응답을 재현한다.
       security:
         - platformOidc:
             - content.catalog:write
@@ -1552,7 +1553,13 @@ components:
             지정 시 공급처 판정 분류와 같거나 그 활성 하위 분류만 허용한다(불일치 시 400 `CATEGORY_MISMATCH` / `UNSUPPORTED`).
           $ref: "#/components/schemas/CategoryKey"
         visibility:
-          $ref: "#/components/schemas/ContentVisibility"
+          type: string
+          enum:
+            - PUBLIC
+          default: PUBLIC
+          description: |
+            선택 사항. 가져온 콘텐츠는 항상 `PUBLIC`으로 등록된다.
+            생략하면 `PUBLIC`을 사용하며, `PRIVATE` 등 `PUBLIC` 외의 값은 400 `VALIDATION_FAILED`(pointer `/visibility`, code `ENUM`)으로 거부한다.
       additionalProperties: false
     ExternalId:
       type: object

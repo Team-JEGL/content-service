@@ -1,12 +1,18 @@
 package com.github.teamjegl.content.external
 
+import com.github.teamjegl.content.catalog.domain.Content
 import com.github.teamjegl.content.catalog.domain.ContentAttributes
+import com.github.teamjegl.content.catalog.domain.ContentDraft
+import com.github.teamjegl.content.catalog.domain.PrincipalRef
+import com.github.teamjegl.content.catalog.domain.PrincipalType
+import com.github.teamjegl.content.catalog.domain.Visibility
 import com.github.teamjegl.content.category.domain.CategoryKey
 import com.github.teamjegl.content.external.adapter.ExternalHttpClient
 import com.github.teamjegl.content.external.adapter.ExternalProviderProperties
 import com.github.teamjegl.content.external.application.ExternalOperation
 import com.github.teamjegl.content.external.application.InMemoryExternalRateLimiter
 import com.github.teamjegl.content.external.domain.ExternalContentDetail
+import com.github.teamjegl.content.external.domain.ExternalImportCommand
 import com.github.teamjegl.content.external.domain.ExternalProviderKey
 import com.github.teamjegl.content.shared.domain.RateLimited
 import com.github.teamjegl.content.shared.domain.newId
@@ -92,6 +98,32 @@ class ExternalProviderPolicyTest {
                 tags = emptyList(),
                 attributes = ContentAttributes(emptyMap()),
                 persisted = true,
+            )
+        }
+    }
+
+    @Test
+    fun `external import domain models enforce public visibility`() {
+        assertThat(ExternalImportCommand("movie:550", null).visibility).isEqualTo(Visibility.PUBLIC)
+        assertThrows<IllegalArgumentException> {
+            ExternalImportCommand("movie:550", null, Visibility.PRIVATE)
+        }
+        assertThrows<IllegalArgumentException> {
+            Content.registerApproved(
+                id = newId(),
+                draft =
+                    ContentDraft(
+                        categoryKey = CategoryKey("movie"),
+                        title = "Private Import",
+                        originalTitle = null,
+                        description = null,
+                        parentId = null,
+                        releaseDate = null,
+                        attributes = ContentAttributes(emptyMap()),
+                        visibility = Visibility.PRIVATE,
+                    ),
+                registeredBy = PrincipalRef(PrincipalType.USER, newId()),
+                now = Instant.parse("2026-12-24T12:00:00Z"),
             )
         }
     }

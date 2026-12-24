@@ -201,15 +201,8 @@ data class ContentChange(
                 externalIds,
             ).all { it == null }
 
-    fun touchesProviderDerivedFields(): Boolean =
-        categoryKey != null ||
-            title != null ||
-            originalTitle != null ||
-            description != null ||
-            releaseDate != null ||
-            attributes != null ||
-            tags != null ||
-            externalIds != null
+    /** Every catalog field on an externally imported item is immutable after import. */
+    fun touchesImmutableImportedFields(): Boolean = !isEmpty
 }
 
 data class ContentUpdate(
@@ -266,6 +259,15 @@ data class Content(
         )
     }
 
+    fun requireModifiable(change: ContentChange) {
+        if (externalImported && change.touchesImmutableImportedFields()) {
+            throw ContentConflict(IMPORTED_FIELDS_IMMUTABLE)
+        }
+        if (reviewStatus == ReviewStatus.REJECTED && !change.externalIds.isNullOrEmpty()) {
+            throw ContentConflict(REJECTED_EXTERNAL_ID_FORBIDDEN)
+        }
+    }
+
     /**
      * Applies [change]; returns null when no field actually changes, so no new version or event is produced.
      */
@@ -273,12 +275,7 @@ data class Content(
         change: ContentChange,
         now: Instant,
     ): ContentUpdate? {
-        if (externalImported && change.touchesProviderDerivedFields()) {
-            throw ContentConflict(IMPORTED_FIELDS_IMMUTABLE)
-        }
-        if (reviewStatus == ReviewStatus.REJECTED && !change.externalIds.isNullOrEmpty()) {
-            throw ContentConflict(REJECTED_EXTERNAL_ID_FORBIDDEN)
-        }
+        requireModifiable(change)
         change.attributes?.let(::requireMergeable)
         val next =
             copy(
@@ -334,13 +331,16 @@ data class Content(
             now: Instant,
         ) = create(id, draft, ReviewStatus.PENDING, registeredBy, now, externalImported = false)
 
-        /** D-V41-67·D-V41-112: provider-verified content is registered and approved immediately. */
+        /** D-V41-67·D-V41-112: provider-verified content is registered and approved immediately as PUBLIC. */
         fun registerApproved(
             id: UUID,
             draft: ContentDraft,
             registeredBy: PrincipalRef,
             now: Instant,
-        ) = create(id, draft, ReviewStatus.APPROVED, registeredBy, now, externalImported = true)
+        ): Content {
+            require(draft.visibility == Visibility.PUBLIC) { "Imported content must be PUBLIC" }
+            return create(id, draft, ReviewStatus.APPROVED, registeredBy, now, externalImported = true)
+        }
 
         @Suppress("LongParameterList")
         private fun create(

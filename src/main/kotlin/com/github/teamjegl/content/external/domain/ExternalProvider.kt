@@ -112,8 +112,12 @@ data class ExternalContentDetail(
 data class ExternalImportCommand(
     val externalId: String,
     val categoryKey: CategoryKey?,
-    val visibility: Visibility,
-)
+    val visibility: Visibility = Visibility.PUBLIC,
+) {
+    init {
+        require(visibility == Visibility.PUBLIC) { "Imported content visibility must be PUBLIC" }
+    }
+}
 
 internal object ExternalTextNormalizer {
     private const val ATTRIBUTE_TEXT_MAX = 500
